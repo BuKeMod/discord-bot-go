@@ -7,25 +7,57 @@ import (
 	"go/format"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
+	"strings"
+
+	"personal-discord-bot/internal/featurename"
 )
 
 func main() {
 	root := flag.String("root", ".", "project root")
+	check := flag.Bool("check", false, "Check the generated catalog without writing it")
 	flag.Parse()
-	if err := generate(*root); err != nil {
+	var err error
+	if *check {
+		err = checkCatalog(*root)
+	} else {
+		err = generate(*root)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 func generate(root string) error {
-	entries, err := os.ReadDir(filepath.Join(root, "features"))
+	body, err := catalog(root)
 	if err != nil {
 		return err
 	}
+	return os.WriteFile(filepath.Join(root, "features", "catalog_generated.go"), body, 0644)
+}
+
+func checkCatalog(root string) error {
+	want, err := catalog(root)
+	if err != nil {
+		return err
+	}
+	current, err := os.ReadFile(filepath.Join(root, "features", "catalog_generated.go"))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if !bytes.Equal(bytes.ReplaceAll(current, []byte("\r\n"), []byte("\n")), want) {
+		return fmt.Errorf("feature catalog is out of date; run go generate ./features")
+	}
+	return nil
+}
+
+func catalog(root string) ([]byte, error) {
+	entries, err := os.ReadDir(filepath.Join(root, "features"))
+	if err != nil {
+		return nil, err
+	}
 	names := []string{}
-	valid := regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
+
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -33,12 +65,15 @@ func generate(root string) error {
 		if _, err := os.Stat(filepath.Join(root, "features", e.Name(), "feature.go")); os.IsNotExist(err) {
 			continue
 		} else if err != nil {
-			return err
+			return nil, err
 		}
-		if !valid.MatchString(e.Name()) {
-			return fmt.Errorf("invalid feature folder: %s", e.Name())
+		if !featurename.Discoverable(e.Name()) {
+			return nil, fmt.Errorf("invalid feature folder: %s", e.Name())
 		}
 		names = append(names, e.Name())
+	}
+	if err := checkNames(names); err != nil {
+		return nil, err
 	}
 	sort.Strings(names)
 	var out bytes.Buffer
@@ -51,9 +86,18 @@ func generate(root string) error {
 		fmt.Fprintf(&out, "f%d.New(d),\n", i)
 	}
 	out.WriteString(")}\n")
-	body, err := format.Source(out.Bytes())
-	if err != nil {
-		return err
+	return format.Source(out.Bytes())
+}
+
+// Keep legacy mixed-case paths importable on case-sensitive and insensitive systems.
+func checkNames(names []string) error {
+	seen := map[string]string{}
+	for _, name := range names {
+		key := strings.ToLower(name)
+		if previous, ok := seen[key]; ok {
+			return fmt.Errorf("feature folders collide: %s and %s", previous, name)
+		}
+		seen[key] = name
 	}
-	return os.WriteFile(filepath.Join(root, "features", "catalog_generated.go"), body, 0644)
+	return nil
 }

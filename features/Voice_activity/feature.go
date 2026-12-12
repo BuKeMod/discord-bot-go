@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -13,35 +14,65 @@ import (
 )
 
 type activeUser struct {
-	guildID  string
-	userID   string
-	joinedAt time.Time
+	guildID   string
+	userID    string
+	channelID string
+	joinedAt  time.Time
 }
 
 type module struct {
 	feature.Dependencies
-	mu     sync.Mutex
-	active map[string]activeUser // "guildID:userID" -> activeUser
+	mu      sync.Mutex
+	writeMu sync.Mutex
+	done    chan struct{}
+	active  map[string]activeUser // "guildID:userID" -> activeUser
+	pending map[string]pendingDuration
+}
+
+type pendingDuration struct {
+	guildID, userID  string
+	seconds, nowUnix int64
 }
 
 func New(d feature.Dependencies) feature.Module {
 	m := &module{
 		Dependencies: d,
 		active:       make(map[string]activeUser),
+		pending:      make(map[string]pendingDuration),
 	}
 
 	return feature.Module{
-		Name:    "Voice_activity",
+		Name: "Voice_activity", Group: "voice",
 		Intents: discordgo.IntentsGuildVoiceStates,
 		Start: func(ctx context.Context, s *discordgo.Session) error {
 			if m.Store != nil {
-				return m.migrate(ctx)
+				if err := m.migrate(ctx); err != nil {
+					return err
+				}
+				m.done = make(chan struct{})
+				go func() {
+					defer close(m.done)
+					ticker := time.NewTicker(15 * time.Second)
+					defer ticker.Stop()
+					for {
+						select {
+						case <-ctx.Done():
+							return
+						case <-ticker.C:
+							m.retryPending()
+						}
+					}
+				}()
 			}
 			return nil
 		},
 		Stop: func() {
+			if m.done != nil {
+				<-m.done
+			}
 			m.flushAll()
 		},
+		GroupDisabled:    m.flushGuild,
 		VoiceStateUpdate: m.onVoiceStateUpdate,
 		Commands: []feature.Command{
 			{
@@ -95,7 +126,10 @@ func (m *module) onVoiceStateUpdate(s *discordgo.Session, e *discordgo.VoiceStat
 	if guildID == "" {
 		guildID = m.Config.GuildID
 	}
-	if !m.Store.IsModuleEnabled(context.Background(), guildID, "voice") {
+	now := time.Now()
+	enabled, err := m.Store.ModuleEnabled(context.Background(), guildID, "voice")
+	if err == nil && !enabled {
+		m.flushGuild(guildID)
 		return
 	}
 	userID := e.UserID
@@ -105,69 +139,98 @@ func (m *module) onVoiceStateUpdate(s *discordgo.Session, e *discordgo.VoiceStat
 
 	m.mu.Lock()
 	old, hadOld := m.active[key]
-	now := time.Now()
-
-	if !hadOld && newChannelID != "" {
-		// Connected
-		m.active[key] = activeUser{guildID: guildID, userID: userID, joinedAt: now}
+	if hadOld && old.channelID == newChannelID {
 		m.mu.Unlock()
 		return
 	}
-
-	if hadOld && newChannelID == "" {
-		// Disconnected
+	// A move or disconnect ends the known interval even when SQLite cannot
+	// confirm the group status. Only start a new interval after a successful check.
+	if err == nil && enabled && newChannelID != "" {
+		m.active[key] = activeUser{guildID: guildID, userID: userID, channelID: newChannelID, joinedAt: now}
+	} else {
 		delete(m.active, key)
-		m.mu.Unlock()
-		elapsed := int64(now.Sub(old.joinedAt).Seconds())
-		if elapsed > 0 {
-			m.saveDuration(guildID, userID, elapsed, now.Unix())
-		}
-		return
 	}
-
-	if hadOld && newChannelID != "" {
-		// Moved or updated
-		elapsed := int64(now.Sub(old.joinedAt).Seconds())
-		m.active[key] = activeUser{guildID: guildID, userID: userID, joinedAt: now}
-		m.mu.Unlock()
-		if elapsed > 0 {
-			m.saveDuration(guildID, userID, elapsed, now.Unix())
-		}
-		return
-	}
-
 	m.mu.Unlock()
+
+	if hadOld {
+		_ = m.saveDuration(guildID, userID, int64(now.Sub(old.joinedAt).Seconds()), now.Unix())
+	}
 }
 
-func (m *module) saveDuration(guildID, userID string, seconds, nowUnix int64) {
+func (m *module) saveDuration(guildID, userID string, seconds, nowUnix int64) error {
 	if m.Store == nil || seconds <= 0 {
-		return
+		return nil
 	}
+	key := guildID + ":" + userID
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	if prior, ok := m.pending[key]; ok {
+		seconds += prior.seconds
+		if prior.nowUnix > nowUnix {
+			nowUnix = prior.nowUnix
+		}
+	}
+	pending := pendingDuration{guildID: guildID, userID: userID, seconds: seconds, nowUnix: nowUnix}
+	m.pending[key] = pending
+	var err error
+	// One immediate retry handles transient SQLite lock contention. Keep the
+	// duration in memory if both attempts fail; the next event or shutdown
+	// flush will retry the same accumulated amount.
+	for attempt := 0; attempt < 2; attempt++ {
+		err = m.persistDuration(pending)
+		if err == nil {
+			delete(m.pending, key)
+			return nil
+		}
+	}
+	slog.Warn("voice duration queued for retry", "guild", guildID, "job", key)
+	return err
+}
+
+func (m *module) persistDuration(p pendingDuration) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	_, _ = m.Store.SQL().ExecContext(ctx, `
+	_, err := m.Store.SQL().ExecContext(ctx, `
 INSERT INTO voice_activity (guild, user, total_seconds, last_active)
 VALUES (?, ?, ?, ?)
 ON CONFLICT(guild, user) DO UPDATE SET
     total_seconds = total_seconds + excluded.total_seconds,
-    last_active = excluded.last_active;`, guildID, userID, seconds, nowUnix)
+    last_active = excluded.last_active;`, p.guildID, p.userID, p.seconds, p.nowUnix)
+	return err
 }
 
 func (m *module) flushAll() {
-	if m.Store == nil {
-		return
-	}
+	m.flushGuild("")
+	m.retryPending()
+}
+
+func (m *module) flushGuild(guild string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	now := time.Now()
-	for _, sess := range m.active {
-		elapsed := int64(now.Sub(sess.joinedAt).Seconds())
-		if elapsed > 0 {
-			m.saveDuration(sess.guildID, sess.userID, elapsed, now.Unix())
+	var sessions []activeUser
+	for key, session := range m.active {
+		if guild == "" || session.guildID == guild {
+			sessions = append(sessions, session)
+			delete(m.active, key)
 		}
 	}
-	m.active = make(map[string]activeUser)
+	m.mu.Unlock()
+	for _, session := range sessions {
+		_ = m.saveDuration(session.guildID, session.userID, int64(now.Sub(session.joinedAt).Seconds()), now.Unix())
+	}
+}
+
+func (m *module) retryPending() {
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	for key, p := range m.pending {
+		if m.persistDuration(p) == nil {
+			delete(m.pending, key)
+		} else {
+			slog.Warn("voice duration pending", "guild", p.guildID, "job", key)
+		}
+	}
 }
 
 func (m *module) showActivity(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) (string, error) {
@@ -271,7 +334,6 @@ func (m *module) showLeaderboard(ctx context.Context, guildID string) (string, e
 	feature.SetEmbed(ctx, embed)
 	return "", nil
 }
-
 
 func formatSeconds(seconds int64) string {
 	if seconds <= 0 {

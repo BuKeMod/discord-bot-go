@@ -4,7 +4,8 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
 User=discord-bot
 Group=discord-bot
 WorkingDirectory=/opt/discord-bot
@@ -14,6 +15,7 @@ ExecStartPre=/opt/discord-bot/discord-bot -register
 ExecStart=/opt/discord-bot/discord-bot
 Restart=on-failure
 RestartSec=5
+TimeoutStartSec=60
 TimeoutStopSec=45
 StateDirectory=discord-bot
 StateDirectoryMode=0700

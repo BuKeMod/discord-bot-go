@@ -29,7 +29,7 @@ func New(d feature.Dependencies) feature.Module {
 	dayMinutes := float64(1440)
 
 	return feature.Module{
-		Name: "Utility_party",
+		Name: "Utility_party", Group: "party",
 		Start: func(ctx context.Context, s *discordgo.Session) error {
 			if h.Store == nil || h.Store.SQL() == nil {
 				return fmt.Errorf("Utility_party requires SQLite")
@@ -94,6 +94,7 @@ func New(d feature.Dependencies) feature.Module {
 				Execute: h.executeCommand,
 			},
 		},
+		ComponentPrefix:  "party_",
 		ComponentHandler: h.handleComponent,
 	}
 }
@@ -517,10 +518,10 @@ func buildPartyEmbed(p *Party, members []PartyMember) *discordgo.MessageEmbed {
 	)
 
 	return &discordgo.MessageEmbed{
-		Title:       title,
-		Color:       color,
-		Fields:      fields,
-		Timestamp:   time.Unix(p.CreatedAt, 0).Format(time.RFC3339),
+		Title:     title,
+		Color:     color,
+		Fields:    fields,
+		Timestamp: time.Unix(p.CreatedAt, 0).Format(time.RFC3339),
 		Footer: &discordgo.MessageEmbedFooter{
 			Text: fmt.Sprintf("Party ID: #%d • กดปุ่มด้านล่างเพื่อเข้าร่วมหรือสำรอง", p.ID),
 		},

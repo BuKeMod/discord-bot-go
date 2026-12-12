@@ -72,13 +72,16 @@ type module struct {
 }
 
 func New(d feature.Dependencies) feature.Module {
+	if !d.Config.MessageLogsEnabled {
+		return feature.Module{Name: "Logs_message", Group: "logs"}
+	}
 	m := &module{
 		Dependencies: d,
 		cache:        newCache(1000),
 	}
 
 	return feature.Module{
-		Name:          "Logs_message",
+		Name: "Logs_message", Group: "logs",
 		Intents:       discordgo.IntentsGuildMessages | discordgo.IntentsMessageContent,
 		MessageCreate: m.onMessageCreate,
 		MessageUpdate: m.onMessageUpdate,

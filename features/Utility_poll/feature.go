@@ -10,7 +10,7 @@ import (
 
 func New(d feature.Dependencies) feature.Module {
 	permission := int64(discordgo.PermissionSendPolls)
-	return feature.Module{Name: "Utility_poll", Commands: []feature.Command{{Definition: &discordgo.ApplicationCommand{Name: "poll", Description: "สร้างโหวตให้สมาชิกในห้องตอบ", DefaultMemberPermissions: &permission, Options: []*discordgo.ApplicationCommandOption{
+	return feature.Module{Name: "Utility_poll", Group: "utility", Commands: []feature.Command{{Definition: &discordgo.ApplicationCommand{Name: "poll", Description: "สร้างโหวตให้สมาชิกในห้องตอบ", DefaultMemberPermissions: &permission, Options: []*discordgo.ApplicationCommandOption{
 		u.TextOption("question", "คำถาม (สูงสุด 300 ตัวอักษร)", true, 300), u.TextOption("choices", "2–10 ตัวเลือก คั่นด้วย | ตัวเลือกละไม่เกิน 55 ตัวอักษร", true, 600), u.IntOption("hours", "ระยะเวลาเป็นชั่วโมง (ค่าเริ่มต้น 24)", 1, 768), {Type: discordgo.ApplicationCommandOptionBoolean, Name: "multiple", Description: "ให้เลือกได้หลายคำตอบ"},
 	}}, Execute: func(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) (string, error) {
 		return run(ctx, s, i, d.BotID)

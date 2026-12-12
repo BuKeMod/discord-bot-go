@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -10,51 +11,115 @@ import (
 )
 
 type Config struct {
-	Token, GuildID, DBPath string
-	WelcomeEnabled         bool
-	RolesEnabled           bool
-	GlobalCommands         bool
-	MultiGuild             bool
-	BotStatus              string
+	Token, GuildID, DBPath   string
+	WelcomeEnabled           bool
+	RolesEnabled             bool
+	MemberLogsEnabled        bool
+	MessageLogsEnabled       bool
+	TicketTranscriptsEnabled bool
+	GlobalCommands           bool
+	MultiGuild               bool
+	BotStatus                string
 }
 
+var ErrCredentials = errors.New("ต้องระบุ DISCORD_TOKEN และ DISCORD_GUILD_ID สำหรับเซิร์ฟเวอร์เดียว ลองเปิดใน terminal ด้วย -setup หรือกำหนดค่าใน .env")
+
 func Load() (Config, error) {
-	if err := godotenv.Load(); err != nil && !os.IsNotExist(err) {
-		return Config{}, fmt.Errorf("read .env: %w", err)
+	values, err := readOptional(".env")
+	if err != nil {
+		return Config{}, err
 	}
-	if os.Getenv("DISCORD_TOKEN") == "" {
-		_ = godotenv.Load("/etc/discord-bot.env")
+	lookup := func(name string) string {
+		if v, ok := os.LookupEnv(name); ok {
+			return v
+		}
+		return values[name]
 	}
-	c := Config{Token: strings.TrimSpace(os.Getenv("DISCORD_TOKEN")), GuildID: strings.TrimSpace(os.Getenv("DISCORD_GUILD_ID")), DBPath: os.Getenv("DB_PATH")}
+	if lookup("DISCORD_TOKEN") == "" {
+		fallback, err := readOptional("/etc/discord-bot.env")
+		if err != nil {
+			return Config{}, err
+		}
+		for k, v := range fallback {
+			if _, ok := values[k]; !ok {
+				values[k] = v
+			}
+		}
+	}
+	return parse(lookup)
+}
+
+func readOptional(path string) (map[string]string, error) {
+	values, err := godotenv.Read(path)
+	if os.IsNotExist(err) {
+		return map[string]string{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("อ่าน %s ไม่ได้ ตรวจสิทธิ์และรูปแบบ KEY=value", path)
+	}
+	return values, nil
+}
+
+// LoadFile validates the supplied file independently of the process environment.
+func LoadFile(path string) (Config, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return Config{}, fmt.Errorf("read configuration file %s: %w", path, err)
+	}
+	defer file.Close()
+	values, err := godotenv.Parse(file)
+	if err != nil {
+		return Config{}, fmt.Errorf("invalid .env syntax in %s", path)
+	}
+	return parse(func(name string) string { return values[name] })
+}
+
+func parse(getenv func(string) string) (Config, error) {
+	c := Config{Token: strings.TrimSpace(getenv("DISCORD_TOKEN")), GuildID: strings.TrimSpace(getenv("DISCORD_GUILD_ID")), DBPath: getenv("DB_PATH")}
 	var err error
-	if value := os.Getenv("MULTI_GUILD"); value != "" {
+	if value := getenv("MULTI_GUILD"); value != "" {
 		c.MultiGuild, err = strconv.ParseBool(value)
 		if err != nil {
 			return c, fmt.Errorf("MULTI_GUILD must be true or false")
 		}
 	}
 	if c.Token == "" {
-		return c, fmt.Errorf("DISCORD_TOKEN is required")
+		return c, ErrCredentials
 	}
 	if !c.MultiGuild && !Snowflake(c.GuildID) {
-		return c, fmt.Errorf("DISCORD_TOKEN and a valid DISCORD_GUILD_ID are required")
+		return c, ErrCredentials
 	}
 	if c.DBPath == "" {
 		c.DBPath = "data/bot.db"
 	}
-	if value := os.Getenv("WELCOME_ENABLED"); value != "" {
+	if value := getenv("WELCOME_ENABLED"); value != "" {
 		c.WelcomeEnabled, err = strconv.ParseBool(value)
 	}
 	if err != nil {
 		return c, fmt.Errorf("WELCOME_ENABLED must be true or false")
 	}
-	if value := os.Getenv("ROLES_ENABLED"); value != "" {
+	if value := getenv("ROLES_ENABLED"); value != "" {
 		c.RolesEnabled, err = strconv.ParseBool(value)
 		if err != nil {
 			return c, fmt.Errorf("ROLES_ENABLED must be true or false")
 		}
 	}
-	if value := os.Getenv("GLOBAL_COMMANDS"); value != "" {
+	for _, toggle := range []struct {
+		name    string
+		enabled *bool
+	}{
+		{"TICKET_TRANSCRIPTS_ENABLED", &c.TicketTranscriptsEnabled},
+		{"MEMBER_LOGS_ENABLED", &c.MemberLogsEnabled},
+		{"MESSAGE_LOGS_ENABLED", &c.MessageLogsEnabled},
+	} {
+		if value := getenv(toggle.name); value != "" {
+			*toggle.enabled, err = strconv.ParseBool(value)
+			if err != nil {
+				return c, fmt.Errorf("%s must be true or false", toggle.name)
+			}
+		}
+	}
+	if value := getenv("GLOBAL_COMMANDS"); value != "" {
 		c.GlobalCommands, err = strconv.ParseBool(value)
 		if err != nil {
 			return c, fmt.Errorf("GLOBAL_COMMANDS must be true or false")
@@ -62,7 +127,10 @@ func Load() (Config, error) {
 	} else if c.MultiGuild {
 		c.GlobalCommands = true
 	}
-	c.BotStatus = strings.TrimSpace(os.Getenv("BOT_STATUS"))
+	if c.MultiGuild && !c.GlobalCommands {
+		return c, fmt.Errorf("MULTI_GUILD=true requires GLOBAL_COMMANDS=true")
+	}
+	c.BotStatus = strings.TrimSpace(getenv("BOT_STATUS"))
 	if c.BotStatus == "" {
 		c.BotStatus = "/help"
 	}

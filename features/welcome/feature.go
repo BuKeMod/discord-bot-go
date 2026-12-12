@@ -14,7 +14,7 @@ type handler struct{ feature.Dependencies }
 func New(d feature.Dependencies) feature.Module {
 	h := &handler{d}
 	admin := int64(discordgo.PermissionAdministrator)
-	m := feature.Module{Name: "welcome", Commands: []feature.Command{{Definition: &discordgo.ApplicationCommand{Name: "welcome", Description: "Administrator: configure welcome messages", DefaultMemberPermissions: &admin, Options: []*discordgo.ApplicationCommandOption{
+	m := feature.Module{Name: "welcome", Group: "welcome", Commands: []feature.Command{{Definition: &discordgo.ApplicationCommand{Name: "welcome", Description: "Administrator: configure welcome messages", DefaultMemberPermissions: &admin, Options: []*discordgo.ApplicationCommandOption{
 		feature.Action("set", "disable", "show"),
 		{Type: discordgo.ApplicationCommandOptionChannel, Name: "channel", Description: "Welcome text channel", ChannelTypes: []discordgo.ChannelType{discordgo.ChannelTypeGuildText}},
 		{Type: discordgo.ApplicationCommandOptionString, Name: "message", Description: "Template: {user}, {server}; max 1500 characters", MaxLength: 1500},

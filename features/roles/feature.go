@@ -11,7 +11,7 @@ import (
 type handler struct{ feature.Dependencies }
 
 func New(d feature.Dependencies) feature.Module {
-	m := feature.Module{Name: "roles"}
+	m := feature.Module{Name: "roles", Group: "roles"}
 	if !d.Config.RolesEnabled {
 		return m
 	}

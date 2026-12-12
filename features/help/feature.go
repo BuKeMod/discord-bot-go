@@ -3,12 +3,12 @@ package help
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"personal-discord-bot/internal/feature"
+	"personal-discord-bot/internal/guildmodule"
 )
 
 func New(d feature.Dependencies) feature.Module {
@@ -25,55 +25,43 @@ func New(d feature.Dependencies) feature.Module {
 					if targetGuild == "" {
 						targetGuild = d.Config.GuildID
 					}
-					defs, err := s.ApplicationCommands(d.BotID, targetGuild, discordgo.WithContext(ctx))
-					if err != nil || len(defs) == 0 {
-						defs, err = s.ApplicationCommands(d.BotID, "", discordgo.WithContext(ctx))
+					registry := feature.CurrentRegistry(ctx)
+					if registry == nil {
+						return "", fmt.Errorf("help requires command registry")
 					}
-					if err != nil {
-						return "", err
+					defs := registry.Definitions()
+					var enabled map[string]bool
+					if d.Store != nil {
+						var err error
+						enabled, err = d.Store.GetGuildModules(ctx, targetGuild)
+						if err != nil {
+							return "", err
+						}
 					}
-					sort.Slice(defs, func(i, j int) bool { return defs[i].Name < defs[j].Name })
-
-					categories := map[string][]string{
-						"🛡️ จัดการเซิร์ฟเวอร์ (Moderation)": {},
-						"🎮 นัดเล่นเกม (Party/LFG)":           {},
-						"🎫 ระบบตั๋วช่วยเหลือ (Ticket)":     {},
-						"📋 การตั้งค่าล็อก (Logs Config)":     {},
-						"🎙️ กิจกรรมห้องเสียง (Voice)":         {},
-						"🎭 บทบาท & ระบบต้อนรับ":             {},
-						"⚙️ ข้อมูล & ยูทิลิตี้ (Utility)":     {},
-						"🎲 บันเทิง & มินิเกม (Fun)":          {},
-					}
-
+					categories := make(map[string][]string)
+					examples := map[string]string{}
 					for _, def := range defs {
 						if !feature.CanUse(def, i.Member) {
 							continue
 						}
-						line := fmt.Sprintf("`/%s` — %s", def.Name, def.Description)
-
-						switch def.Name {
-						case "ban", "unban", "kick", "timeout", "untimeout", "warn", "purge", "status", "module":
-							categories["🛡️ จัดการเซิร์ฟเวอร์ (Moderation)"] = append(categories["🛡️ จัดการเซิร์ฟเวอร์ (Moderation)"], line)
-						case "party":
-							categories["🎮 นัดเล่นเกม (Party/LFG)"] = append(categories["🎮 นัดเล่นเกม (Party/LFG)"], line)
-						case "ticket":
-							categories["🎫 ระบบตั๋วช่วยเหลือ (Ticket)"] = append(categories["🎫 ระบบตั๋วช่วยเหลือ (Ticket)"], line)
-						case "logconfig":
-							categories["📋 การตั้งค่าล็อก (Logs Config)"] = append(categories["📋 การตั้งค่าล็อก (Logs Config)"], line)
-						case "voiceactivity", "voicetop":
-							categories["🎙️ กิจกรรมห้องเสียง (Voice)"] = append(categories["🎙️ กิจกรรมห้องเสียง (Voice)"], line)
-						case "role", "roleconfig", "welcome":
-							categories["🎭 บทบาท & ระบบต้อนรับ"] = append(categories["🎭 บทบาท & ระบบต้อนรับ"], line)
-						case "roll", "coinflip", "choose":
-							categories["🎲 บันเทิง & มินิเกม (Fun)"] = append(categories["🎲 บันเทิง & มินิเกม (Fun)"], line)
-						default:
-							categories["⚙️ ข้อมูล & ยูทิลิตี้ (Utility)"] = append(categories["⚙️ ข้อมูล & ยูทิลิตี้ (Utility)"], line)
+						if mod := registry.CommandGroup(def.Name); mod != "" && enabled != nil && !enabled[mod] {
+							continue
 						}
+						key := feature.CommandGroup(ctx, def.Name)
+						group, ok := guildmodule.Lookup(key)
+						if !ok {
+							group, _ = guildmodule.Lookup("utility")
+						}
+						if examples[group.HelpHeading] == "" {
+							examples[group.HelpHeading] = usage(def)
+						}
+						line := fmt.Sprintf("`/%s` — %s", def.Name, def.Description)
+						categories[group.HelpHeading] = append(categories[group.HelpHeading], line)
 					}
 
 					embed := &discordgo.MessageEmbed{
-						Title:       "📖 รายการคำสั่งทั้งหมด (Commands Help)",
-						Description: "รายการคำสั่ง slash command ที่คุณมีสิทธิ์ใช้งานในเซิร์ฟเวอร์นี้:",
+						Title:       "📖 คำสั่งที่ใช้ได้ในเซิร์ฟเวอร์นี้",
+						Description: "เลือกคำสั่งจากหมวดที่เปิดอยู่แล้วกรอกค่าตามตัวอย่าง",
 						Color:       0x5865F2,
 						Timestamp:   time.Now().Format(time.RFC3339),
 						Footer: &discordgo.MessageEmbedFooter{
@@ -81,28 +69,27 @@ func New(d feature.Dependencies) feature.Module {
 						},
 					}
 
-					catOrder := []string{
-						"🛡️ จัดการเซิร์ฟเวอร์ (Moderation)",
-						"🎮 นัดเล่นเกม (Party/LFG)",
-						"🎫 ระบบตั๋วช่วยเหลือ (Ticket)",
-						"📋 การตั้งค่าล็อก (Logs Config)",
-						"🎙️ กิจกรรมห้องเสียง (Voice)",
-						"🎭 บทบาท & ระบบต้อนรับ",
-						"⚙️ ข้อมูล & ยูทิลิตี้ (Utility)",
-						"🎲 บันเทิง & มินิเกม (Fun)",
+					if i.Member != nil && i.Member.Permissions&discordgo.PermissionAdministrator != 0 {
+						embed.Description += "\nผู้ดูแลใช้ `/setup` เพื่อตรวจห้องและสิทธิ์ที่ขาด ใช้ `/module` เพื่อเปิดกลุ่มที่ปิดอยู่"
 					}
-
-					for _, cat := range catOrder {
-						cmds := categories[cat]
-						if len(cmds) > 0 {
-							embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
-								Name:   cat,
-								Value:  strings.Join(cmds, "\n"),
-								Inline: false,
-							})
+					for _, group := range guildmodule.Groups() {
+						cat := group.HelpHeading
+						lines := categories[cat]
+						if len(lines) == 0 {
+							continue
 						}
+						delete(categories, cat)
+						value := "ตัวอย่าง  `" + examples[cat] + "`"
+						for _, line := range lines {
+							if len([]rune(value))+1+len([]rune(line)) > 1024 {
+								embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{Name: cat, Value: value})
+								value = line
+							} else {
+								value += "\n" + line
+							}
+						}
+						embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{Name: cat, Value: value})
 					}
-
 					feature.SetEmbed(ctx, embed)
 					return "", nil
 				},
@@ -111,3 +98,32 @@ func New(d feature.Dependencies) feature.Module {
 	}
 }
 
+// Derive examples from a visible definition so disabled commands never appear as hints.
+func usage(def *discordgo.ApplicationCommand) string {
+	parts := []string{"/" + def.Name}
+	options := def.Options
+	for len(options) > 0 && (options[0].Type == discordgo.ApplicationCommandOptionSubCommand || options[0].Type == discordgo.ApplicationCommandOptionSubCommandGroup) {
+		parts = append(parts, options[0].Name)
+		options = options[0].Options
+	}
+	for _, o := range options {
+		if !o.Required {
+			continue
+		}
+		value := "<" + o.Description + ">"
+		switch {
+		case len(o.Choices) > 0:
+			value = o.Choices[0].Name
+		case o.Type == discordgo.ApplicationCommandOptionUser:
+			value = "@สมาชิก"
+		case o.Type == discordgo.ApplicationCommandOptionChannel:
+			value = "#ทั่วไป"
+		case o.Type == discordgo.ApplicationCommandOptionRole:
+			value = "@ยศ"
+		case o.Type == discordgo.ApplicationCommandOptionBoolean:
+			value = "true"
+		}
+		parts = append(parts, o.Name+":"+value)
+	}
+	return strings.ReplaceAll(strings.Join(parts, " "), "`", "")
+}

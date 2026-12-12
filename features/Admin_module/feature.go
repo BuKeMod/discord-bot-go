@@ -3,11 +3,13 @@ package admin_module
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"personal-discord-bot/internal/feature"
+	"personal-discord-bot/internal/guildmodule"
 	"personal-discord-bot/internal/storage"
 )
 
@@ -20,7 +22,9 @@ func New(d feature.Dependencies) feature.Module {
 	adminPerm := int64(discordgo.PermissionAdministrator)
 
 	return feature.Module{
-		Name: "Admin_module",
+		Name:          "Admin_module",
+		Group:         "moderation",
+		AlwaysEnabled: true,
 		Commands: []feature.Command{
 			{
 				Definition: &discordgo.ApplicationCommand{
@@ -32,6 +36,7 @@ func New(d feature.Dependencies) feature.Module {
 			},
 		},
 		ComponentHandler: h.handleComponent,
+		ComponentPrefix:  "module_",
 	}
 }
 
@@ -86,24 +91,33 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 		return true, nil
 	}
 
-	allModules := []string{"moderation", "logs", "tickets", "party", "voice", "welcome", "roles", "fun", "utility"}
-
 	switch customID {
 	case "module_toggle_select":
 		values := i.MessageComponentData().Values
 		if len(values) > 0 {
-			targetMod := values[0]
-			current := h.Store.IsModuleEnabled(ctx, i.GuildID, targetMod)
-			_ = h.Store.SetModuleEnabled(ctx, i.GuildID, targetMod, !current)
+			if _, ok := guildmodule.Lookup(values[0]); !ok {
+				return true, respondModuleFailure(s, i)
+			}
+			enabled, err := h.Store.ToggleModuleEnabled(ctx, i.GuildID, values[0])
+			if err != nil {
+				slog.Warn("module setting operation failed", "operation", "toggle", "guild", i.GuildID)
+				return true, respondModuleFailure(s, i)
+			}
+			if !enabled {
+				feature.NotifyGroupDisabled(ctx, i.GuildID, values[0])
+			}
 		}
 	case "module_action_enable_all":
-		for _, mod := range allModules {
-			_ = h.Store.SetModuleEnabled(ctx, i.GuildID, mod, true)
+		if err := h.Store.SetGuildModulesEnabled(ctx, i.GuildID, true); err != nil {
+			slog.Warn("module setting operation failed", "operation", "enable_all", "guild", i.GuildID)
+			return true, respondModuleFailure(s, i)
 		}
 	case "module_action_disable_all":
-		for _, mod := range allModules {
-			_ = h.Store.SetModuleEnabled(ctx, i.GuildID, mod, false)
+		if err := h.Store.SetGuildModulesEnabled(ctx, i.GuildID, false); err != nil {
+			slog.Warn("module setting operation failed", "operation", "disable_all", "guild", i.GuildID)
+			return true, respondModuleFailure(s, i)
 		}
+		feature.NotifyGroupDisabled(ctx, i.GuildID, "")
 	case "module_action_refresh":
 		// Just re-fetch and re-render
 	}
@@ -117,7 +131,7 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 
 	embed, components, err := buildControlPanel(ctx, h.Store, i.GuildID, guildName)
 	if err != nil {
-		return true, err
+		return true, s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseChannelMessageWithSource, Data: &discordgo.InteractionResponseData{Content: "อ่านสถานะล่าสุดไม่ได้ กรุณากดรีเฟรช", Flags: discordgo.MessageFlagsEphemeral}})
 	}
 
 	_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
@@ -130,46 +144,39 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 	return true, nil
 }
 
+func respondModuleFailure(s *discordgo.Session, i *discordgo.InteractionCreate) error {
+	return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{
+			Content: "⚠️ บันทึกการตั้งค่าไม่สำเร็จ กรุณาลองอีกครั้ง",
+			Flags:   discordgo.MessageFlagsEphemeral,
+		},
+	})
+}
+
 func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guildName string) (*discordgo.MessageEmbed, []discordgo.MessageComponent, error) {
 	modules, err := store.GetGuildModules(ctx, guildID)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	ordered := []struct {
-		key   string
-		name  string
-		desc  string
-		emoji string
-	}{
-		{"moderation", "Moderation", "ระบบจัดการสมาชิก /ban, /kick, /timeout, /warn, /purge", "🛡️"},
-		{"logs", "Logs", "ระบบบันทึกข้อความ, ย้ายห้องเสียง, เข้า/ออกเซิร์ฟเวอร์", "📋"},
-		{"tickets", "Tickets", "ระบบตั๋วช่วยเหลือ Support และ Transcript", "🎫"},
-		{"party", "Party (LFG)", "การ์ดนัดเล่นเกมแบบ Interactive พร้อมปุ่มกด", "🎮"},
-		{"voice", "Voice Activity", "การจับเวลาในห้องเสียง และจัดอันดับ /voicetop", "🎙️"},
-		{"welcome", "Welcome", "ข้อความต้อนรับสมาชิกใหม่เมื่อเข้าเซิร์ฟเวอร์", "🎭"},
-		{"roles", "Roles", "ระบบเลือกรับยศด้วยตนเอง /role", "🏷️"},
-		{"fun", "Fun", "คำสั่งบันเทิง /roll, /coinflip, /choose", "🎲"},
-		{"utility", "Utility", "เครื่องมือทั่วไป /avatar, /poll, /remind ฯลฯ", "⚙️"},
-	}
-
 	var statusLines []string
 	var selectOptions []discordgo.SelectMenuOption
 
-	for _, item := range ordered {
-		enabled := modules[item.key]
+	for _, item := range guildmodule.Groups() {
+		enabled := modules[item.Key]
 		statusEmoji := "🔴 ปิดใช้งาน"
 		actionLabel := "[ปิดอยู่ ➔ คลิกเพื่อเปิด]"
 		if enabled {
 			statusEmoji = "🟢 เปิดใช้งาน"
 			actionLabel = "[เปิดอยู่ ➔ คลิกเพื่อปิด]"
 		}
-		statusLines = append(statusLines, fmt.Sprintf("• %s **%s**: %s", item.emoji, item.name, statusEmoji))
+		statusLines = append(statusLines, fmt.Sprintf("• %s **%s**: %s", item.Emoji, item.Name, statusEmoji))
 
 		selectOptions = append(selectOptions, discordgo.SelectMenuOption{
-			Label:       fmt.Sprintf("%s %s %s", item.emoji, item.name, actionLabel),
-			Value:       item.key,
-			Description: item.desc,
+			Label:       fmt.Sprintf("%s %s %s", item.Emoji, item.Name, actionLabel),
+			Value:       item.Key,
+			Description: item.Description,
 		})
 	}
 

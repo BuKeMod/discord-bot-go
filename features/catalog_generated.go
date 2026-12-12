@@ -26,7 +26,8 @@ import (
 	f21 "personal-discord-bot/features/help"
 	f22 "personal-discord-bot/features/ping"
 	f23 "personal-discord-bot/features/roles"
-	f24 "personal-discord-bot/features/welcome"
+	f24 "personal-discord-bot/features/setup"
+	f25 "personal-discord-bot/features/welcome"
 	"personal-discord-bot/internal/feature"
 )
 
@@ -57,5 +58,6 @@ func New(d feature.Dependencies) (*feature.Registry, error) {
 		f22.New(d),
 		f23.New(d),
 		f24.New(d),
+		f25.New(d),
 	)
 }

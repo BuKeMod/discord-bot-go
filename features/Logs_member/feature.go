@@ -24,13 +24,16 @@ type module struct {
 }
 
 func New(d feature.Dependencies) feature.Module {
+	if !d.Config.MemberLogsEnabled {
+		return feature.Module{Name: "Logs_member", Group: "logs"}
+	}
 	m := &module{
 		Dependencies: d,
 		snapshots:    make(map[string]memberSnapshot),
 	}
 
 	return feature.Module{
-		Name:         "Logs_member",
+		Name: "Logs_member", Group: "logs",
 		Intents:      discordgo.IntentsGuildMembers,
 		MemberAdd:    m.onMemberAdd,
 		MemberRemove: m.onMemberRemove,

@@ -28,7 +28,7 @@ func New(d feature.Dependencies) feature.Module {
 	}
 
 	return feature.Module{
-		Name:             "Voice_log",
+		Name: "Voice_log", Group: "logs",
 		Intents:          discordgo.IntentsGuildVoiceStates,
 		VoiceStateUpdate: m.onVoiceStateUpdate,
 	}

@@ -13,7 +13,7 @@ import (
 
 func New(_ feature.Dependencies) feature.Module {
 	return feature.Module{
-		Name: "Utility_userinfo",
+		Name: "Utility_userinfo", Group: "utility",
 		Commands: []feature.Command{
 			{
 				Definition: &discordgo.ApplicationCommand{
@@ -103,4 +103,3 @@ func run(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCrea
 	feature.SetEmbed(ctx, embed)
 	return "", nil
 }
-

@@ -3,10 +3,13 @@ package feature
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strings"
+
 	"github.com/bwmarrin/discordgo"
 	"personal-discord-bot/internal/config"
+	"personal-discord-bot/internal/guildmodule"
 	"personal-discord-bot/internal/storage"
-	"sort"
 )
 
 type Dependencies struct {
@@ -20,9 +23,12 @@ type Command struct {
 	Execute    Execute
 }
 type Module struct {
+	GroupDisabled    func(guild string)
 	Start            func(context.Context, *discordgo.Session) error
 	Stop             func()
 	Name             string
+	Group            string
+	AlwaysEnabled    bool
 	Commands         []Command
 	Intents          discordgo.Intent
 	MemberAdd        func(*discordgo.Session, *discordgo.GuildMemberAdd)
@@ -35,22 +41,55 @@ type Module struct {
 	GuildBanAdd      func(*discordgo.Session, *discordgo.GuildBanAdd)
 	GuildBanRemove   func(*discordgo.Session, *discordgo.GuildBanRemove)
 	ComponentHandler func(context.Context, *discordgo.Session, *discordgo.InteractionCreate) (bool, error)
+	ComponentPrefix  string
 }
 type Registry struct {
-	cancel   context.CancelFunc
-	stops    []func()
-	commands map[string]Command
-	modules  []Module
+	cancel          context.CancelFunc
+	stops           []func()
+	commands        map[string]Command
+	commandOwners   map[string]Module
+	componentOwners []Module
+	modules         []Module
+}
+
+// Text creates a single public command using the standard group and interaction checks.
+func Text(name, group, description, reply string) Module {
+	return Module{Name: name, Group: group, Commands: []Command{{
+		Definition: &discordgo.ApplicationCommand{Name: name, Description: description},
+		Execute: func(context.Context, *discordgo.Session, *discordgo.InteractionCreate) (string, error) {
+			return reply, nil
+		},
+	}}}
+}
+
+// CurrentRegistry exposes the running catalog to commands such as /help.
+func CurrentRegistry(ctx context.Context) *Registry {
+	r, _ := ctx.Value(registryKey{}).(*Registry)
+	return r
 }
 
 func New(modules ...Module) (*Registry, error) {
-	r := &Registry{commands: map[string]Command{}, modules: modules}
+	r := &Registry{commands: map[string]Command{}, commandOwners: map[string]Module{}, modules: modules}
 	names := map[string]bool{}
 	for _, m := range modules {
 		if m.Name == "" || names[m.Name] {
 			return nil, fmt.Errorf("empty or duplicate feature: %q", m.Name)
 		}
 		names[m.Name] = true
+		if _, ok := guildmodule.Lookup(m.Group); m.Group != "" && !ok {
+			return nil, fmt.Errorf("unknown group %q in feature %s", m.Group, m.Name)
+		}
+		if m.ComponentPrefix != "" {
+			if m.ComponentHandler == nil {
+				return nil, fmt.Errorf("missing component handler in feature %s", m.Name)
+			}
+			for _, owner := range r.componentOwners {
+				if strings.HasPrefix(m.ComponentPrefix, owner.ComponentPrefix) || strings.HasPrefix(owner.ComponentPrefix, m.ComponentPrefix) {
+					return nil, fmt.Errorf("overlapping component prefixes in features %s and %s", owner.Name, m.Name)
+				}
+			}
+			r.componentOwners = append(r.componentOwners, m)
+		}
 		for _, c := range m.Commands {
 			if c.Definition == nil || c.Definition.Name == "" || c.Execute == nil {
 				return nil, fmt.Errorf("invalid command in feature %s", m.Name)
@@ -59,6 +98,7 @@ func New(modules ...Module) (*Registry, error) {
 				return nil, fmt.Errorf("duplicate command: %s", c.Definition.Name)
 			}
 			r.commands[c.Definition.Name] = c
+			r.commandOwners[c.Definition.Name] = m
 		}
 	}
 	return r, nil
@@ -80,7 +120,41 @@ func (r *Registry) Execute(ctx context.Context, s *discordgo.Session, i *discord
 		return "คุณไม่มีสิทธิ์ใช้คำสั่งนี้", nil
 	}
 
-	return c.Execute(ctx, s, i)
+	return c.Execute(context.WithValue(ctx, registryKey{}, r), s, i)
+}
+
+type registryKey struct{}
+
+func CommandGroup(ctx context.Context, name string) string {
+	if r, ok := ctx.Value(registryKey{}).(*Registry); ok {
+		return r.commandOwners[name].Group
+	}
+	return ""
+}
+
+func (r *Registry) CommandGroup(name string) string {
+	return toggleGroup(r.commandOwners[name])
+}
+
+func toggleGroup(m Module) string {
+	if m.AlwaysEnabled {
+		return ""
+	}
+	return m.Group
+}
+
+func (r *Registry) componentOwner(customID string) (Module, bool) {
+	for _, m := range r.componentOwners {
+		if strings.HasPrefix(customID, m.ComponentPrefix) {
+			return m, true
+		}
+	}
+	return Module{}, false
+}
+
+func (r *Registry) ComponentGroup(customID string) string {
+	m, _ := r.componentOwner(customID)
+	return toggleGroup(m)
 }
 func (r *Registry) Intents() discordgo.Intent {
 	intents := discordgo.IntentsGuilds
@@ -153,8 +227,13 @@ func (r *Registry) GuildBanRemove(s *discordgo.Session, e *discordgo.GuildBanRem
 	}
 }
 func (r *Registry) ExecuteComponent(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) error {
+	ctx = context.WithValue(ctx, registryKey{}, r)
+	if owner, ok := r.componentOwner(i.MessageComponentData().CustomID); ok {
+		_, err := owner.ComponentHandler(ctx, s, i)
+		return err
+	}
 	for _, m := range r.modules {
-		if m.ComponentHandler != nil {
+		if m.ComponentHandler != nil && m.ComponentPrefix == "" {
 			handled, err := m.ComponentHandler(ctx, s, i)
 			if err != nil {
 				return err
@@ -196,4 +275,18 @@ func CanUse(d *discordgo.ApplicationCommand, m *discordgo.Member) bool {
 	}
 	required := *d.DefaultMemberPermissions
 	return required != 0 && m.Permissions&required == required
+}
+
+// NotifyGroupDisabled ends active sessions immediately after the guild setting commits.
+// An empty key indicates that the administrator disabled all toggleable groups.
+func NotifyGroupDisabled(ctx context.Context, guild, key string) {
+	r, ok := ctx.Value(registryKey{}).(*Registry)
+	if !ok {
+		return
+	}
+	for _, m := range r.modules {
+		if m.GroupDisabled != nil && toggleGroup(m) != "" && (key == "" || key == m.Group) {
+			m.GroupDisabled(guild)
+		}
+	}
 }

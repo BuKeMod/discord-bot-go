@@ -22,6 +22,9 @@ func TestRegisterScopes(t *testing.T) {
 		paths := []string{}
 		s.Client = &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
 			paths = append(paths, r.URL.Path)
+			if r.Method == "GET" {
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("[]"))}, nil
+			}
 			if r.Method != "PUT" {
 				t.Fatal("expected bulk replacement")
 			}
@@ -36,21 +39,18 @@ func TestRegisterScopes(t *testing.T) {
 				}
 			}
 
-			if len(paths) == 2 && string(b) != "[]" {
-				t.Fatal("expected global clear")
-			}
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("[]"))}, nil
 		})}
 		registry, buildErr := features.New(feature.Dependencies{})
 		if buildErr != nil {
 			t.Fatal(buildErr)
 		}
-		if err := Register(s, "app", "guild", registry, clear); err != nil {
+		if err := Sync(s, "app", "guild", registry, SyncOptions{ClearGlobal: clear}); err != nil {
 			t.Fatal(err)
 		}
-		want := 1
+		want := 2
 		if clear {
-			want = 2
+			want = 3
 		}
 		if len(paths) != want {
 			t.Fatal(paths)
@@ -96,17 +96,17 @@ func TestRegisterGlobal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := RegisterGlobal(s, "app", "guild", registry); err != nil {
+	if err := Sync(s, "app", "guild", registry, SyncOptions{Global: true}); err != nil {
 		t.Fatal(err)
 	}
 	if len(paths) != 2 {
-		t.Fatalf("expected 2 calls (global update and guild cleanup), got %d: %v", len(paths), paths)
+		t.Fatalf("expected 2 calls (global read and update), got %d: %v", len(paths), paths)
 	}
 	if !strings.HasSuffix(paths[0], "/applications/app/commands") {
 		t.Fatalf("expected global path, got: %s", paths[0])
 	}
-	if !strings.HasSuffix(paths[1], "/applications/app/guilds/guild/commands") {
-		t.Fatalf("expected guild cleanup path, got: %s", paths[1])
+	if !strings.HasSuffix(paths[1], "/applications/app/commands") {
+		t.Fatalf("expected global update path, got: %s", paths[1])
 	}
 }
 

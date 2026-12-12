@@ -1,11 +1,9 @@
 package utility_ticket
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"html"
-	"strings"
+	"sync"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
@@ -13,14 +11,27 @@ import (
 	"personal-discord-bot/internal/featureutil"
 )
 
-type handler struct{ feature.Dependencies }
+type handler struct {
+	feature.Dependencies
+	active    sync.Map
+	creating  sync.Map
+	workers   sync.WaitGroup
+	lifecycle context.Context
+}
 
 func New(d feature.Dependencies) feature.Module {
-	h := &handler{d}
+	h := &handler{Dependencies: d}
+	var intents discordgo.Intent
+	if d.Config.TicketTranscriptsEnabled {
+		intents = discordgo.IntentsMessageContent
+	}
 	adminPerm := int64(discordgo.PermissionAdministrator)
 
 	return feature.Module{
-		Name: "Utility_ticket",
+		Name: "Utility_ticket", Group: "tickets",
+		Intents: intents,
+		Start:   h.start,
+		Stop:    h.workers.Wait,
 		Commands: []feature.Command{
 			{
 				Definition: &discordgo.ApplicationCommand{
@@ -82,6 +93,7 @@ func New(d feature.Dependencies) feature.Module {
 				Execute: h.executeCommand,
 			},
 		},
+		ComponentPrefix:  "ticket_",
 		ComponentHandler: h.handleComponent,
 	}
 }
@@ -98,6 +110,9 @@ func (h *handler) executeCommand(ctx context.Context, s *discordgo.Session, i *d
 		category := featureutil.String(i, "category", "")
 		supportRole := featureutil.String(i, "support_role", "")
 
+		if supportRole == i.GuildID {
+			return "เลือกยศทีมงานที่จำกัดผู้เข้าถึงแทน @everyone เพื่อให้ห้อง Ticket เป็นส่วนตัว", nil
+		}
 		if err := h.Store.SetTicketConfig(ctx, i.GuildID, category, supportRole); err != nil {
 			return "", err
 		}
@@ -132,11 +147,15 @@ func (h *handler) executeCommand(ctx context.Context, s *discordgo.Session, i *d
 			return "", fmt.Errorf("ไม่สามารถส่ง Ticket Panel ในห้องนั้นได้: %w", err)
 		}
 
-		return fmt.Sprintf("ส่ง Ticket Panel ในห้อง <#%s> สำเร็จเรียบร้อย", chID), nil
+		result := fmt.Sprintf("ส่ง Ticket Panel ในห้อง <#%s> แล้ว", chID)
+		if !h.Config.TicketTranscriptsEnabled && !h.Config.MessageLogsEnabled {
+			result += "\n⚠️ ก่อนปิด Ticket ต้องเปิด Message Content Intent และตั้ง `TICKET_TRANSCRIPTS_ENABLED=true` แล้วเริ่มบอทใหม่ ตรวจห้องเก็บประวัติด้วย `/setup`"
+		}
+		return result, nil
 
 	case "close":
 		reason := featureutil.String(i, "reason", "ไม่ระบุเหตุผล")
-		return h.startTicketClose(ctx, s, i.GuildID, i.ChannelID, i.Member.User.ID, reason)
+		return h.startTicketClose(ctx, s, i, reason)
 
 	default:
 		return "Action ไม่ถูกต้อง", nil
@@ -152,6 +171,13 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 		return true, nil
 
 	case "ticket_close":
+		if denial, err := h.checkCloser(ctx, i); err != nil || denial != "" {
+			if err != nil {
+				denial = "ตรวจสอบ Ticket ไม่สำเร็จ โปรดลองอีกครั้ง"
+			}
+			ticketCreateFailure(s, i, denial)
+			return true, nil
+		}
 		// Show confirmation buttons
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -202,21 +228,14 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 		return true, nil
 
 	case "ticket_close_confirm":
-		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		message, err := h.startTicketClose(ctx, s, i, "ปิดโดยผู้ใช้")
+		if err != nil {
+			message = "ตรวจสอบ Ticket ไม่สำเร็จ โปรดลองอีกครั้ง"
+		}
+		return true, s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseUpdateMessage,
-			Data: &discordgo.InteractionResponseData{
-				Embeds: []*discordgo.MessageEmbed{
-					{
-						Title:       "⏳ กำลังบันทึกประวัติและปิดห้อง Ticket",
-						Description: "ระบบกำลังรวบรวมข้อความ บันทึกไฟล์ Transcript และเตรียมปิดห้องนี้...",
-						Color:       0xFEE75C,
-					},
-				},
-				Components: []discordgo.MessageComponent{},
-			},
+			Data: &discordgo.InteractionResponseData{Content: message, Embeds: []*discordgo.MessageEmbed{}, Components: []discordgo.MessageComponent{}},
 		})
-		go h.finishTicketClose(s, i.GuildID, i.ChannelID, i.Member.User.ID, "ปิดโดยผู้ใช้")
-		return true, nil
 	}
 
 	return false, nil
@@ -226,9 +245,20 @@ func (h *handler) createTicket(ctx context.Context, s *discordgo.Session, i *dis
 	guildID := i.GuildID
 	userID := i.Member.User.ID
 
+	// Serialize repeated clicks until the new channel is recorded in SQLite.
+	key := [2]string{guildID, userID}
+	if _, busy := h.creating.LoadOrStore(key, true); busy {
+		ticketCreateFailure(s, i, "กำลังเปิด Ticket ของคุณ กรุณารอสักครู่")
+		return
+	}
+	defer h.creating.Delete(key)
 	// Check if user already has an open ticket
 	existingCh, err := h.Store.GetActiveTicket(ctx, guildID, userID)
-	if err == nil && existingCh != "" {
+	if err != nil {
+		ticketCreateFailure(s, i, "ตรวจสอบ Ticket เดิมไม่ได้ กรุณาลองอีกครั้ง")
+		return
+	}
+	if existingCh != "" {
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
@@ -245,10 +275,19 @@ func (h *handler) createTicket(ctx context.Context, s *discordgo.Session, i *dis
 		return
 	}
 
-	cfg, _ := h.Store.GetTicketConfig(ctx, guildID)
+	cfg, err := h.Store.GetTicketConfig(ctx, guildID)
+	if err != nil {
+		ticketCreateFailure(s, i, "อ่านการตั้งค่า Ticket ไม่สำเร็จ กรุณาลองอีกครั้ง")
+		return
+	}
+	if cfg.SupportRole == guildID {
+		ticketCreateFailure(s, i, "ให้ผู้ดูแลเปลี่ยนยศทีมงานจาก @everyone ก่อนเปิด Ticket")
+		return
+	}
 	ticketNum, err := h.Store.NextTicketNumber(ctx, guildID)
 	if err != nil {
-		ticketNum = int(time.Now().Unix() % 10000)
+		ticketCreateFailure(s, i, "ออกเลข Ticket ไม่สำเร็จ กรุณาลองอีกครั้ง")
+		return
 	}
 
 	channelName := fmt.Sprintf("ticket-%04d", ticketNum)
@@ -268,7 +307,7 @@ func (h *handler) createTicket(ctx context.Context, s *discordgo.Session, i *dis
 		{
 			ID:    h.BotID,
 			Type:  discordgo.PermissionOverwriteTypeMember,
-			Allow: discordgo.PermissionAllChannel,
+			Allow: discordgo.PermissionViewChannel | discordgo.PermissionSendMessages | discordgo.PermissionEmbedLinks | discordgo.PermissionReadMessageHistory | discordgo.PermissionManageChannels,
 		},
 	}
 
@@ -295,7 +334,7 @@ func (h *handler) createTicket(ctx context.Context, s *discordgo.Session, i *dis
 				Embeds: []*discordgo.MessageEmbed{
 					{
 						Title:       "❌ เกิดข้อผิดพลาด",
-						Description: fmt.Sprintf("ไม่สามารถสร้างห้อง Ticket ได้: %v", err),
+						Description: "สร้างห้อง Ticket ไม่สำเร็จ กรุณาตรวจสอบสิทธิ์บอท",
 						Color:       0xED4245,
 					},
 				},
@@ -305,7 +344,10 @@ func (h *handler) createTicket(ctx context.Context, s *discordgo.Session, i *dis
 		return
 	}
 
-	_ = h.Store.CreateTicket(ctx, ch.ID, guildID, userID, ticketNum, time.Now().Unix())
+	if err := h.Store.CreateTicket(ctx, ch.ID, guildID, userID, ticketNum, time.Now().Unix()); err != nil {
+		ticketCreateFailure(s, i, fmt.Sprintf("สร้างห้อง <#%s> แล้ว แต่บันทึก Ticket ไม่สำเร็จ กรุณาแจ้งผู้ดูแล", ch.ID))
+		return
+	}
 
 	// Send initial message in ticket channel
 	mentionText := fmt.Sprintf("<@%s>", userID)
@@ -329,15 +371,20 @@ func (h *handler) createTicket(ctx context.Context, s *discordgo.Session, i *dis
 		CustomID: "ticket_close",
 	}
 
-	_, _ = s.ChannelMessageSendComplex(ch.ID, &discordgo.MessageSend{
-		Content: mentionText,
-		Embeds:  []*discordgo.MessageEmbed{ticketEmbed},
+	_, err = s.ChannelMessageSendComplex(ch.ID, &discordgo.MessageSend{
+		Content:         mentionText,
+		AllowedMentions: &discordgo.MessageAllowedMentions{Users: []string{userID}, Roles: allowedSupportRoles(cfg.SupportRole)},
+		Embeds:          []*discordgo.MessageEmbed{ticketEmbed},
 		Components: []discordgo.MessageComponent{
 			discordgo.ActionsRow{
 				Components: []discordgo.MessageComponent{closeBtn},
 			},
 		},
-	})
+	}, discordgo.WithContext(ctx))
+	if err != nil {
+		ticketCreateFailure(s, i, fmt.Sprintf("เปิด Ticket ที่ <#%s> แล้ว แต่ส่งปุ่มปิดไม่ได้ กรุณาแจ้งผู้ดูแล", ch.ID))
+		return
+	}
 
 	_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -354,186 +401,16 @@ func (h *handler) createTicket(ctx context.Context, s *discordgo.Session, i *dis
 	})
 }
 
-func (h *handler) startTicketClose(ctx context.Context, s *discordgo.Session, guildID, channelID, closerID, reason string) (string, error) {
-	ticket, err := h.Store.GetTicket(ctx, channelID)
-	if err != nil || ticket == nil {
-		return "คำสั่งนี้ใช้ได้เฉพาะภายในห้อง Ticket เท่านั้น", nil
-	}
-
-	go h.finishTicketClose(s, guildID, channelID, closerID, reason)
-	return "กำลังสร้าง Transcript และปิดห้อง Ticket ใน 5 วินาที...", nil
-}
-
-func (h *handler) finishTicketClose(s *discordgo.Session, guildID, channelID, closerID, reason string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	ticket, _ := h.Store.GetTicket(ctx, channelID)
-	ticketNum := 0
-	ownerID := closerID
-	if ticket != nil {
-		ticketNum = ticket.TicketNum
-		ownerID = ticket.OwnerID
-	}
-
-	// Fetch recent messages
-	messages, err := s.ChannelMessages(channelID, 100, "", "", "")
-	if err != nil {
-		messages = []*discordgo.Message{}
-	}
-
-	// Generate HTML transcript
-	htmlContent := generateHTMLTranscript(guildID, channelID, ticketNum, ownerID, closerID, reason, messages)
-	filename := fmt.Sprintf("transcript-ticket-%04d.html", ticketNum)
-
-	// Send to Log channel
-	logChannelID, _ := h.Store.LogChannel(ctx, guildID, "ticket")
-	if logChannelID == "" {
-		logChannelID, _ = h.Store.LogChannel(ctx, guildID, "mod")
-	}
-	if logChannelID == "" {
-		logChannelID, _ = h.Store.LogChannel(ctx, guildID, "all")
-	}
-
-	logEmbed := &discordgo.MessageEmbed{
-		Title: fmt.Sprintf("📁 บันทึกประวัติ Ticket #%04d (Transcript)", ticketNum),
-		Color: 0x5865F2,
-		Fields: []*discordgo.MessageEmbedField{
-			{Name: "ห้อง", Value: fmt.Sprintf("#ticket-%04d", ticketNum), Inline: true},
-			{Name: "ผู้เปิด", Value: fmt.Sprintf("<@%s>", ownerID), Inline: true},
-			{Name: "ผู้ปิด", Value: fmt.Sprintf("<@%s>", closerID), Inline: true},
-			{Name: "เหตุผล", Value: reason, Inline: false},
-			{Name: "จำนวนข้อความ", Value: fmt.Sprintf("%d ข้อความ", len(messages)), Inline: true},
-			{Name: "เวลาที่ปิด", Value: fmt.Sprintf("<t:%d:F>", time.Now().Unix()), Inline: true},
-		},
-		Timestamp: time.Now().Format(time.RFC3339),
-	}
-
-	if logChannelID != "" {
-		_, _ = s.ChannelMessageSendComplex(logChannelID, &discordgo.MessageSend{
-			Embeds: []*discordgo.MessageEmbed{logEmbed},
-			Files: []*discordgo.File{
-				{
-					Name:   filename,
-					Reader: bytes.NewReader([]byte(htmlContent)),
-				},
-			},
-		})
-	}
-
-	// Try sending DM to ticket owner
-	dmChannel, err := s.UserChannelCreate(ownerID)
-	if err == nil && dmChannel != nil {
-		_, _ = s.ChannelMessageSendComplex(dmChannel.ID, &discordgo.MessageSend{
-			Content: fmt.Sprintf("Ticket #%04d ของคุณในเซิร์ฟเวอร์ถูกปิดเรียบร้อยแล้ว แนบไฟล์ประวัติการสนทนามาให้ด้วยครับ", ticketNum),
-			Embeds:  []*discordgo.MessageEmbed{logEmbed},
-			Files: []*discordgo.File{
-				{
-					Name:   filename,
-					Reader: bytes.NewReader([]byte(htmlContent)),
-				},
-			},
-		})
-	}
-
-	_ = h.Store.CloseTicket(ctx, channelID)
-
-	// Send message before deleting
-	_, _ = s.ChannelMessageSendEmbed(channelID, &discordgo.MessageEmbed{
-		Title:       "🔒 ปิด Ticket สำเร็จแล้ว",
-		Description: "บันทึกประวัติ (Transcript) เรียบร้อยแล้ว ห้องนี้จะถูกลบใน 5 วินาที...",
-		Color:       0xED4245,
+func ticketCreateFailure(s *discordgo.Session, i *discordgo.InteractionCreate, message string) {
+	_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{Content: message, Flags: discordgo.MessageFlagsEphemeral},
 	})
-
-	time.Sleep(5 * time.Second)
-	_, _ = s.ChannelDelete(channelID)
 }
 
-func generateHTMLTranscript(guildID, channelID string, ticketNum int, ownerID, closerID, reason string, messages []*discordgo.Message) string {
-	var buf bytes.Buffer
-
-	buf.WriteString(`<!DOCTYPE html>
-<html lang="th">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Ticket #` + fmt.Sprintf("%04d", ticketNum) + ` Transcript</title>
-<style>
-body { margin: 0; padding: 20px; background-color: #313338; color: #dbdee1; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
-.header { background-color: #2b2d31; border-radius: 8px; padding: 20px; margin-bottom: 20px; border-left: 4px solid #5865f2; }
-.header h1 { margin: 0 0 10px 0; color: #ffffff; font-size: 24px; }
-.header p { margin: 4px 0; font-size: 14px; color: #949ba4; }
-.message-list { display: flex; flex-direction: column; gap: 12px; }
-.message { display: flex; gap: 16px; padding: 8px 12px; border-radius: 6px; }
-.message:hover { background-color: #2e3035; }
-.avatar { width: 42px; height: 42px; border-radius: 50%; background-color: #5865f2; flex-shrink: 0; }
-.msg-body { flex-grow: 1; }
-.msg-header { margin-bottom: 4px; }
-.username { font-weight: 600; color: #ffffff; font-size: 15px; margin-right: 8px; }
-.timestamp { font-size: 12px; color: #949ba4; }
-.content { font-size: 14px; line-height: 1.4; color: #dbdee1; word-break: break-word; }
-.attachment { margin-top: 6px; font-size: 13px; }
-.attachment a { color: #00a8fc; text-decoration: none; }
-.attachment a:hover { text-decoration: underline; }
-</style>
-</head>
-<body>
-<div class="header">
-  <h1>🎫 Ticket #` + fmt.Sprintf("%04d", ticketNum) + ` Transcript</h1>
-  <p><strong>ผู้เปิด Ticket:</strong> User ID: ` + ownerID + `</p>
-  <p><strong>ผู้ปิด Ticket:</strong> User ID: ` + closerID + `</p>
-  <p><strong>เหตุผล:</strong> ` + html.EscapeString(reason) + `</p>
-  <p><strong>จำนวนข้อความ:</strong> ` + fmt.Sprintf("%d", len(messages)) + ` ข้อความ</p>
-  <p><strong>บันทึกเมื่อ:</strong> ` + time.Now().Format("2006-01-02 15:04:05 MST") + `</p>
-</div>
-<div class="message-list">
-`)
-
-	// Render messages in chronological order (reverse of fetched)
-	for i := len(messages) - 1; i >= 0; i-- {
-		msg := messages[i]
-		if msg == nil {
-			continue
-		}
-		authorName := "Unknown"
-		avatarURL := ""
-		if msg.Author != nil {
-			authorName = msg.Author.Username
-			if msg.Author.Discriminator != "" && msg.Author.Discriminator != "0" {
-				authorName += "#" + msg.Author.Discriminator
-			}
-			avatarURL = msg.Author.AvatarURL("64")
-		}
-
-		timeStr := msg.Timestamp.Format("02/01/2006 15:04:05")
-
-		buf.WriteString(`<div class="message">`)
-		if avatarURL != "" {
-			buf.WriteString(`<img class="avatar" src="` + html.EscapeString(avatarURL) + `" alt="Avatar">`)
-		} else {
-			buf.WriteString(`<div class="avatar"></div>`)
-		}
-		buf.WriteString(`<div class="msg-body">`)
-		buf.WriteString(`<div class="msg-header">`)
-		buf.WriteString(`<span class="username">` + html.EscapeString(authorName) + `</span>`)
-		buf.WriteString(`<span class="timestamp">` + timeStr + `</span>`)
-		buf.WriteString(`</div>`)
-
-		contentHTML := html.EscapeString(msg.Content)
-		contentHTML = strings.ReplaceAll(contentHTML, "\n", "<br>")
-		buf.WriteString(`<div class="content">` + contentHTML + `</div>`)
-
-		for _, att := range msg.Attachments {
-			buf.WriteString(`<div class="attachment">📎 ไฟล์แนบ: <a href="` + html.EscapeString(att.URL) + `" target="_blank">` + html.EscapeString(att.Filename) + `</a></div>`)
-		}
-
-		buf.WriteString(`</div></div>`)
+func allowedSupportRoles(id string) []string {
+	if id == "" {
+		return nil
 	}
-
-	buf.WriteString(`
-</div>
-</body>
-</html>`)
-
-	return buf.String()
+	return []string{id}
 }

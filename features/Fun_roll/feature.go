@@ -23,7 +23,7 @@ var (
 
 func New(_ feature.Dependencies) feature.Module {
 	return feature.Module{
-		Name: "Fun_roll",
+		Name: "Fun_roll", Group: "fun",
 		Commands: []feature.Command{
 			{
 				Definition: &discordgo.ApplicationCommand{
@@ -257,4 +257,3 @@ func run(ctx context.Context, _ *discordgo.Session, i *discordgo.InteractionCrea
 	feature.SetEmbed(ctx, embed)
 	return "", nil
 }
-

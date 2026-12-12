@@ -1,288 +1,273 @@
 # Personal Discord Bot (Go)
 
-> ต้องการแค่เปิดบอทบน Ubuntu? เริ่มที่ [คู่มือ Ubuntu แบบสั้น](QUICKSTART-UBUNTU.md) ได้เลย ไม่ต้องอ่านคำสั่ง build/test ด้านล่าง
+บอท Discord สำหรับจัดการสมาชิก นัดเล่นเกม เปิด Ticket และบันทึกกิจกรรม ข้อมูลเก็บใน SQLite
 
-บอทเซิร์ฟเวอร์ส่วนตัว ใช้ DiscordGo + SQLite แบบ pure Go ไม่มี Redis/MySQL/Docker
-Go 1.26+ ใช้เฉพาะเครื่องพัฒนา/เครื่อง build; Linux ปลายทางไม่ต้องติดตั้ง Go
+[เริ่มใช้งาน](#เริ่มใช้งาน) · [เปิดตลอดเวลาบน Ubuntu](#เปิดตลอดเวลาบน-ubuntu) · [ตั้งค่าใน Discord](#ตั้งค่าใน-discord) · [สำรองและกู้ข้อมูล](#สำรองและกู้ข้อมูล) · [เพิ่มคำสั่ง](#เพิ่มคำสั่ง) · [Build](#build) · [อัปเดตและตั้งค่า](#อัปเดตและตั้งค่า)
 
-## ฟีเจอร์ทั้งหมด (Features)
+## เริ่มใช้งาน
 
-ทุกคำตอบและปฏิสัมพันธ์ของบอทส่งในรูปแบบ **Discord Embed** สวยงาม มีสีสันระบุสถานะอย่างชัดเจน
+### ตั้งค่า Discord ครั้งแรก
 
-| หมวดหมู่ | คำสั่ง / ฟังก์ชัน | การทำงาน |
+1. สร้าง Application และ Bot ใน [Discord Developer Portal](https://discord.com/developers/applications) แล้วเก็บ Bot Token ไว้ส่วนตัว
+2. เชิญบอทเข้าเซิร์ฟเวอร์ด้วย scope `bot` และ `applications.commands` ให้บอทมี **View Channels** และ **Send Messages** ในห้องทดสอบ
+3. เปิด Developer Mode ใน Discord คลิกขวาที่ชื่อเซิร์ฟเวอร์แล้วคัดลอก Server ID
+
+### เลือกไฟล์ดาวน์โหลด
+
+เมื่อมีรุ่นเผยแพร่แล้ว ให้เปิด [GitHub Releases](https://github.com/BuKeMod/discord-bot-go/releases) เลือกไฟล์ตามตารางแล้วแตกไฟล์ก่อนเปิด ถ้ายังไม่มีรุ่นเผยแพร่ให้ใช้วิธีรันจาก source ด้านล่าง
+
+| ระบบ | Intel / AMD 64 บิต | ARM64 |
 | --- | --- | --- |
-| **🛡️ Moderation** | `/ban user: reason: delete_days:` | แบนสมาชิกออกจากเซิร์ฟเวอร์ พร้อมลบข้อความย้อนหลัง |
-| | `/unban user_id: reason:` | ปลดแบนผู้ใช้ด้วย Discord User ID |
-| | `/kick user: reason:` | เตะสมาชิกออกจากเซิร์ฟเวอร์ |
-| | `/timeout user: minutes: reason:` | ระงับการใช้งานสมาชิก (1 นาที ถึง 28 วัน) |
-| | `/untimeout user:` | ยกเลิกการระงับการใช้งาน |
-| | `/warn add user: reason:` | ตักเตือนสมาชิกและบันทึกประวัติลงฐานข้อมูล |
-| | `/warn list user:` | ดูรายการประวัติการเตือนทั้งหมดของสมาชิก |
-| | `/warn remove warn_id:` | ลบประวัติการเตือนด้วย ID |
-| | `/purge amount: [user] [contains] [only_bots]` | ลบข้อความจำนวนมากในห้อง (1–100 ข้อความ) พร้อมตัวกรองตามสมาชิก/คำ/บอท |
-| **🎮 Party / LFG** | `/party game: [max_players] [time] [note] [expire_minutes]` | สร้างการ์ดนัดเล่นเกมแบบ Interactive (ปุ่มเข้าร่วม/สำรอง/ถอนตัว/ยกเลิก) |
-| | **แท็กเตือนเมื่อคนครบ** | บอทจะแท็กสมาชิกตัวจริงทุกคนในห้องอัตโนมัติเมื่อตี้เต็ม |
-| | **นับถอยหลัง & หมดเวลา** | ตั้งเวลานัดเล่นและเวลารับสมัคร นับถอยหลังแบบ Live และปิดรับสมัครอัตโนมัติเมื่อหมดเวลา |
-| | **ระบบตัวสำรองอัจฉริยะ** | เมื่อตัวจริงถอนตัว ตัวสำรองคิวแรกจะถูกเลื่อนขึ้นเป็นตัวจริงอัตโนมัติ |
-| **🎫 Ticket System** | `/ticket panel ...` | ส่ง Embed Panel พร้อมปุ่มกดสร้าง Ticket ในห้องที่ต้องการ |
-| | **Ticket Button** | คลิกปุ่มเพื่อสร้างห้องส่วนตัวอัตโนมัติ (เฉพาะผู้เปิดและทีมงาน Support) |
-| | `/ticket close reason:` | ปิด Ticket พร้อมปุ่มกดยืนยันป้องกันการกดผิด |
-| | **Transcript** | บันทึกประวัติการแชทเป็นไฟล์ HTML (Discord Dark Theme) ส่งเข้าห้องล็อกและ DM |
-| **📋 Logs System** | `/logconfig set type: channel:` | ตั้งค่าห้องล็อกแยกตามประเภท (`voice`, `message`, `member`, `mod`, `ticket`, `all`) |
-| | **Mod Log** | ดักจับการ Ban, Unban, Kick, Timeout จาก Audit Log อัตโนมัติ |
-| | **Message Log** | บันทึกการลบข้อความ และการแก้ไขข้อความ (ก่อนแก้ / หลังแก้) |
-| | **Member Log** | บันทึกการเข้า/ออกจากเซิร์ฟเวอร์, การเปลี่ยนชื่อเล่น, และการเปลี่ยน Role |
-| | **Voice Log** | บันทึกการเข้า, ออก และย้ายห้องเสียง |
-| **🎙️ Voice Activity** | `/voiceactivity user:` | ดูเวลาสะสมทั้งหมดที่อยู่ในห้องเสียง และสถานะปัจจุบัน |
-| | `/voicetop` | แสดง 10 อันดับสมาชิกที่อยู่ในห้องเสียงนานที่สุดในเซิร์ฟเวอร์ |
-| **⚙️ Utility** | `/status` | ตรวจสอบสถานะระบบ CPU, RAM (Alloc/Sys), Uptime, Latency, Goroutines, DB สำหรับแอดมิน |
-| | `/avatar user:` | ดูรูปโปรไฟล์ขนาดเต็มพร้อมลิงก์ดาวน์โหลดใน Embed |
-| | `/userinfo user:` | ดูวันสร้างบัญชี วันเข้าเซิร์ฟเวอร์ และรายการ Roles พร้อมรูป Thumbnail |
-| | `/serverinfo` | ดูข้อมูลเซิร์ฟเวอร์ สมาชิก ออนไลน์ บูสต์ หมวดหมู่ และห้อง |
-| | `/roleinfo role:` | ดูข้อมูล Role, รหัสสี Hex, ลำดับ และสิทธิ์สำคัญ |
-| | `/poll question: options: ...` | สร้างโพลสำรวจความคิดเห็น |
-| | `/remind in: reason:` | ตั้งเวลาแจ้งเตือนความจำ |
-| | `/timestamp format: ...` | แปลงเวลาเป็น Discord timestamp |
-| | `/ping` | ตรวจสอบความหน่วง Gateway heartbeat และสถานะ |
-| | `/help` | รายการคำสั่งทั้งหมดแยกหมวดหมู่อย่างสวยงาม |
-| **🎲 Fun** | `/roll`, `/coinflip`, `/choose` | ทอยเต๋า โยนหัวก้อย และสุ่มตัวเลือก |
-| **🎭 Welcome & Roles** | `/welcome`, `/role`, `/roleconfig` | ระบบต้อนรับสมาชิกใหม่ และระบบเลือกยศด้วยตนเอง |
+| Windows | `windows-amd64.zip` | `windows-arm64.zip` |
+| Ubuntu / Linux | `linux-amd64.tar.gz` | `linux-arm64.tar.gz` |
+| macOS | `darwin-amd64.tar.gz` | `darwin-arm64.tar.gz` สำหรับ Apple Silicon |
 
+ดูส่วนท้ายของชื่อ เช่น `discord-bot-v1.2.3-windows-amd64.zip` ตัวเลขเป็นตัวอย่าง ดาวน์โหลด `SHA256SUMS` ของรุ่นเดียวกัน เทียบค่าจาก `Get-FileHash .\discord-bot-v1.2.3-windows-amd64.zip` ใน PowerShell, `sha256sum` บน Linux หรือ `shasum -a 256` บน macOS กับบรรทัดชื่อไฟล์นั้น ถ้าค่าไม่ตรงให้หยุดก่อนเปิด
 
-## 📋 ลำดับขั้นตอนการตั้งค่าและเปิดระบบ (Step-by-Step Setup Guide)
+### เปิดบอทด้วยคำสั่งเดียว
 
-### ขั้นตอนที่ 1: เตรียม Bot บน Discord Developer Portal
-1. เข้าไปที่ [Discord Developer Portal](https://discord.com/developers/applications) → กดปุ่ม **New Application** เพื่อสร้างแอปพลิเคชัน
-2. ไปที่เมนู **Bot** (แถบด้านซ้าย):
-   - กดปุ่ม **Reset Token** แล้วคัดลอก Token เก็บไว้ (ห้ามเผยแพร่)
-   - ในหัวข้อ **Privileged Gateway Intents**:
-     - ✅ ติ๊กเปิด **Server Members Intent** (จำเป็นสำหรับระบบ Welcome, Member Logs และการตรวจจับสมาชิก)
-3. ไปที่เมนู **OAuth2** → **URL Generator**:
-   - ในช่อง **Scopes**: ติ๊ก `bot` และ `applications.commands`
-   - ในช่อง **Bot Permissions**: ติ๊ก `Administrator` (หรือสิทธิ์ View Channels, Send Messages, Manage Roles ตามต้องการ)
-   - คัดลอกลิงก์ด้านล่างสุด ไปเปิดในเบราว์เซอร์เพื่อ **เชิญบอทเข้าสู่เซิร์ฟเวอร์ Discord ของคุณ**
+สำหรับแพ็กเกจ Linux ให้ดู [ขั้นตอนแตกไฟล์ Ubuntu](#เปิดจากแพ็กเกจ-ubuntu) ส่วนไฟล์เดี่ยวและแพ็กเกจอื่นให้เปิด terminal ในโฟลเดอร์ที่เขียนไฟล์ได้ เลือก **หนึ่งคำสั่ง** ตามไฟล์ที่มี เครื่องที่ใช้ binary ไม่ต้องติดตั้ง Go
 
----
+| สิ่งที่มี | คำสั่ง |
+| --- | --- |
+| Windows บน Intel หรือ AMD | `.\discord-bot-windows-amd64.exe` ใน PowerShell หรือดับเบิลคลิกไฟล์ |
+| macOS บน Apple Silicon | `./discord-bot-darwin-arm64` |
+| Ubuntu บน Intel หรือ AMD | `./discord-bot-linux-amd64` |
+| Source จาก GitHub และ Go 1.26 ขึ้นไป | `go run ./cmd/botdev run` จากรากโปรเจกต์ |
 
-### ขั้นตอนที่ 2: ตั้งค่าคอนฟิก `.env` บนเซิร์ฟเวอร์ Ubuntu
-1. เข้าไปในโฟลเดอร์โปรเจกต์ของบอท:
-   ```sh
-   cd discord-bot
-   ```
-2. สร้างไฟล์ `.env` จากตัวอย่าง:
-   ```sh
-   cp .env.example .env
-   nano .env
-   ```
-3. กำหนดค่าต่าง ๆ ในไฟล์ `.env`:
-   ```env
-   # โทเคนบอทที่ได้จาก Developer Portal
-   DISCORD_TOKEN=your_bot_token_here
+เปลี่ยน `amd64` เป็น `arm64` สำหรับ Windows หรือ Linux บน ARM64 ส่วน Mac Intel ใช้ `darwin-amd64` หากขึ้น Permission denied ให้ใช้ `chmod +x` ตามด้วยชื่อไฟล์
 
-   # Server ID หลัก (เปิด Developer Mode ใน Discord -> คลิกขวาชื่อเซิร์ฟเวอร์ -> Copy Server ID)
-   DISCORD_GUILD_ID=your_server_id_here
+1. วาง **Bot Token** แล้วกด Enter ระหว่างกรอกจะไม่เห็นตัวอักษร
+2. วาง **Server ID** แล้วกด Enter ถ้าต้องการยกเลิก ให้เว้นว่างแล้วกด Enter
+3. โปรแกรมตรวจ token และการเข้าถึงเซิร์ฟเวอร์กับ Discord ก่อนบันทึก `.env` แล้วเปิดบอทและลงทะเบียนคำสั่ง รอ `bot started` แล้วลอง `/ping`
 
-   # อนุญาตให้บอททำงานได้หลายเซิร์ฟเวอร์พร้อมกัน (แยกข้อมูลแต่ละเซิร์ฟเวอร์เด็ดขาด)
-   MULTI_GUILD=true
+กด Ctrl+C เพื่อหยุด ครั้งถัดไปใช้คำสั่งเดิมจาก **โฟลเดอร์เดิม** เพราะโปรแกรมอ่าน `.env` และเก็บ `data/bot.db` ในโฟลเดอร์ที่รัน เก็บ `.env` เป็นความลับ ทุกครั้งที่เปิด โปรแกรมจะเทียบกับ Discord และเขียนเฉพาะเมื่อมีการเปลี่ยนแปลง คำสั่งเก่าจะคงอยู่จนกว่าจะสั่งลบ
 
-   # ลงทะเบียนคำสั่ง Slash Commands ระดับ Global (โผล่ทุกเซิร์ฟเวอร์และมีปุ่มบนโปรไฟล์บอท)
-   GLOBAL_COMMANDS=true
+### เปิดจากแพ็กเกจ Ubuntu
 
-   # เปิดระบบต้อนรับสมาชิกใหม่เข้าห้อง
-   WELCOME_ENABLED=true
-
-   # ข้อความสถานะกิจกรรมของบอท
-   BOT_STATUS=/help
-   ```
-   *(กด `Ctrl+O` แล้ว `Enter` เพื่อบันทึก และ `Ctrl+X` เพื่อออกจาก nano)*
-4. จำกัดสิทธิ์ความปลอดภัยของไฟล์คอนฟิก:
-   ```sh
-   chmod 600 .env
-   ```
-
----
-
-### ขั้นตอนที่ 3: ติดตั้งและเปิดระบบให้รันอัตโนมัติ (Systemd Service)
-
-#### กรณีติดตั้งครั้งแรกสุด (First-time Installation):
-รันคำสั่งติดตั้งอัตโนมัติ:
-```sh
-./scripts/install.sh
-```
-> ตัวติดตั้งจะทำการ:
-> 1. ตรวจสอบสถาปัตยกรรม CPU (amd64 / arm64) ให้อัตโนมัติ
-> 2. สร้าง System User `discord-bot` และโฟลเดอร์เก็บฐานข้อมูล `/var/lib/discord-bot`
-> 3. คัดลอกคอนฟิกไปยัง `/etc/discord-bot.env` (โดยจัดการตำแหน่ง DB ให้ปลอดภัย)
-> 4. ลงทะเบียนคำสั่ง Slash Commands ไปยัง Discord
-> 5. เปิด Service ทำงานในเบื้องหลัง 24 ชม. และเริ่มทำงานใหม่อัตโนมัติเมื่อเซิร์ฟเวอร์ Reboot
-
-#### กรณีอัปเดตไฟล์ / เปลี่ยน Token / แก้ไข .env ภายหลัง:
-เมื่อมีการแก้ไขค่าใน `.env` หรืออัปเดตโค้ด เพียงรัน:
-```sh
-./scripts/update.sh
-```
-> สคริปต์ `update.sh` จะทำการ:
-> 1. Sync การตั้งค่าจาก `.env` ไปยัง `/etc/discord-bot.env` ให้อัตโนมัติ
-> 2. อัปเดตตัวโปรแกรมบอทเข้าสู่ service
-> 3. รีสตาร์ตบอทใหม่และลงทะเบียนคำสั่งให้อัตโนมัติทันที
-
----
-
-### ขั้นตอนที่ 4: คำสั่งสำหรับตรวจสอบและควบคุมระบบ (Cheat Sheet)
-
-| การทำงาน | คำสั่งที่ใช้ |
-| :--- | :--- |
-| **ตรวจสอบสถานะบอท** | `sudo systemctl status discord-bot` |
-| **ดู Log การทำงานแบบเรียลไทม์** | `sudo journalctl -u discord-bot -f` |
-| **ดู Log ย้อนหลัง 30 บรรทัดล่าสุด** | `sudo journalctl -u discord-bot -n 30 --no-pager` |
-| **รีสตาร์ตบอท** | `sudo systemctl restart discord-bot` |
-| **หยุดการทำงานของบอท** | `sudo systemctl stop discord-bot` |
-| **เปิดการทำงานของบอท** | `sudo systemctl start discord-bot` |
-| **ดูรายการคำสั่ง Slash Commands บน Discord** | `./bin/discord-bot -list-commands` |
-| **ลงทะเบียนคำสั่ง Global ด้วยตนเอง** | `./bin/discord-bot -register -global` |
-| **ล้างคำสั่งขยะที่ตกค้างบน Discord ทั้งหมด** | `./bin/discord-bot -clear-all` |
-
----
-
-### ขั้นตอนที่ 5: การแก้ปัญหาที่พบบ่อย (Troubleshooting & FAQs)
-
-1. **Error: `mkdir data: read-only file system`**:
-   - **สาเหตุ**: เกิดจากไฟล์ `/etc/discord-bot.env` มีการระบุ `DB_PATH=data/bot.db` ซึ่งขัดกับนโยบายความปลอดภัยของ Systemd Service
-   - **วิธีแก้**: รันคำสั่งนี้เพื่อเปลี่ยนตำแหน่งฐานข้อมูลให้ถูกต้อง:
-     ```sh
-     sudo sed -i 's|^DB_PATH=.*|DB_PATH=/var/lib/discord-bot/bot.db|' /etc/discord-bot.env
-     sudo systemctl restart discord-bot
-     ```
-
-2. **เปลี่ยน Token แล้ว แต่ทำไมใน Discord ยังเป็นบอทตัวเดิม?**:
-   - **สาเหตุ 1**: กดปุ่ม *Reset Token* ใน Developer Portal ของแอปเดิม (ชื่อบอทและ ID ยังคงเป็นตัวเดิม แค่เปลี่ยนรหัส) หากต้องการบอทตัวใหม่ต้องกด *New Application*
-   - **สาเหตุ 2**: สร้างบอทใหม่แล้วแต่ยังไม่ได้เชิญเข้าเซิร์ฟเวอร์ ให้ตรวจสอบว่ามีบอทตัวใหม่อยู่ในรายชื่อสมาชิกเซิร์ฟเวอร์แล้วหรือไม่
-   - **สาเหตุ 3**: คอนฟิกในระบบยังไม่ได้อัปเดต ให้รัน `./scripts/update.sh` เพื่อ sync คอนฟิกเข้า service
-
-3. **รันคำสั่งแล้วขึ้น `command not found`**:
-   - สามารถเรียกใช้งานผ่าน `./bin/discord-bot` หรือ `./bin/discord-bot-linux-amd64` ได้ทั้งสองแบบ
-
-## การใช้งานหลายเซิร์ฟเวอร์ (Multi-Guild Mode)
-
-หากต้องการให้บอทสามารถเข้าร่วมและให้บริการได้หลายเซิร์ฟเวอร์:
-1. ตั้งค่าใน `/etc/discord-bot.env`:
-   ```env
-   MULTI_GUILD=true
-   GLOBAL_COMMANDS=true
-   ```
-2. รันอัปเดตหรือ restart บอท:
-   - บอทจะลงทะเบียนเป็น Global Commands อัตโนมัติ ทำให้คำสั่งไปโผล่ในทุกเซิร์ฟเวอร์ที่บอทเข้าร่วม
-   - ข้อมูลของแต่ละเซิร์ฟเวอร์ (ห้องล็อก, ตั๋ว Ticket, ประวัติ Warn, Voice Activity, Party, Welcome) จะถูกแยกจากกันโดยเด็ดขาดผ่านคอลัมน์ `guild` ในฐานข้อมูล SQLite
-   - สมาชิกสามารถกดปุ่ม **`+ Add App`** บนหน้าโปรไฟล์บอทเพื่อเชิญบอทไปใช้งานในเซิร์ฟเวอร์ของตนเองได้ทันที
-
-## การจัดการโมดูล (Admin Feature Toggle - /module)
-
-ผู้ดูแลเซิร์ฟเวอร์ (Administrator) สามารถเปิดหรือปิดการทำงานของแต่ละโมดูลในเซิร์ฟเวอร์นั้น ๆ ได้อย่างอิสระผ่านคำสั่ง `/module`:
-- หน้าต่างควบคุมเป็น **Interactive Control Panel** ที่มีทั้ง Dropdown Select Menu และ Action Buttons
-- **Select Menu (ดรอปดาวน์)**: แสดงสถานะโมดูลแบบเรียลไทม์ (`[เปิดอยู่ ➔ คลิกเพื่อปิด]` หรือ `[ปิดอยู่ ➔ คลิกเพื่อเปิด]`) เมื่อคลิกเลือกตัวใดจะสลับสถานะทันทีโดยไม่ต้องพิมพ์คำสั่งใหม่
-- **Action Buttons**:
-  - `🟢 เปิดใช้งานทั้งหมด`: เปิดทุกโมดูลในเซิร์ฟเวอร์
-  - `🔴 ปิดใช้งานทั้งหมด`: ปิดทุกโมดูลในเซิร์ฟเวอร์
-  - `🔄 รีเฟรชสถานะ`: อัปเดตข้อมูลบนหน้าจอแผงควบคุม
-- **ผลของการปิดโมดูล**:
-  - **คำสั่ง Slash Command**: เมื่อสมาชิกพยายามใช้คำสั่งในโมดูลที่ปิด จะได้รับข้อความแจ้งเตือนสีส้มแบบ Ephemeral ทันที
-  - **Interactive Components**: ปุ่มกดต่าง ๆ เช่น ปุ่มตั๋ว หรือปุ่มตี้เกม จะถูกบล็อกไม่ให้ทำงาน
-  - **Background Event Hooks**: บอทจะไม่ประมวลผล event ของโมดูลนั้น เช่น Message Delete Log, Voice Log, Audit Mod Log, Welcome เมื่อโมดูลถูกปิดในเซิร์ฟเวอร์นั้น
-  - **ความปลอดภัย**: คำสั่งหลักของระบบ เช่น `/module`, `/status`, `/help`, `/ping` จะไม่มีวันถูกปิด เพื่อป้องกันไม่ให้แอดมินล็อคตัวเองออกจากระบบ
-
-## ความปลอดภัยของ role
-
-ค่าเริ่มต้น `ROLES_ENABLED=false`: ไม่ลงทะเบียน /role และ /roleconfig และ handler ปฏิเสธคำสั่ง role เก่าด้วย
-หากต้องการเปิด ตั้ง `ROLES_ENABLED=true` แล้วรัน `-register` และ restart บอท
-
-เป็น self-service เท่านั้น ไม่มีพารามิเตอร์เลือกผู้ใช้คนอื่น
-ตรวจ allowlist, สิทธิ์ Manage Roles ของบอท, managed role และลำดับ role ทุกครั้งผ่าน REST
-รับเฉพาะ role ที่มี server permission เป็นศูนย์ รวมถึงปฏิเสธ permission bit ที่ไม่รู้จัก
-ปฏิเสธ @everyone และ role ที่สูงเท่ากับ/สูงกว่าบอท
-Administrator เท่านั้นที่แก้ allowlist/welcome ได้ และตรวจสิทธิ์ซ้ำใน handler
-
-**ผู้ดูแลต้องตรวจ channel overwrites ก่อนอนุญาต role:** role ที่ไม่มี server permissions
-ยังอาจให้เข้าถึงห้องลับผ่านสิทธิ์เฉพาะห้องได้ จึงควรใช้ cosmetic/opt-in roles ที่ตั้งใจให้ทุกคนเลือก
-ถ้าเปลี่ยน permissions ของ role ภายหลัง บอทจะปฏิเสธทั้ง add/remove ให้ผู้ดูแลจัดการเอง
-`deny` ปิด self-service แต่ไม่ได้ถอด role จากสมาชิกเดิม
-การตรวจและแก้ role เป็นคนละ Discord API request จึงไม่ใช่ transaction กับการแก้ role โดยผู้ดูแล
-
-## การเพิ่มฟีเจอร์และอัปเดต
-
-อ่าน [FEATURES.md](FEATURES.md): แยกโฟลเดอร์ฟีเจอร์และใช้ `./scripts/update.sh` เพื่อ build/restart ด้วยคำสั่งเดียว
-
-## โครงสร้าง
-
-```text
-main.go                         # lifecycle, intents, shutdown
-internal/config/config.go       # .env / validation
-features/                       # ping, help, serverinfo, welcome, roles
-internal/feature/               # module contract, registry, permission checks
-internal/commands/              # interaction routing, registration
-internal/storage/storage.go     # SQLite config persistence
-deploy/discord-bot.service
-.env.example
-go.mod / go.sum
-```
-
-SQLite มี connection เดียว, WAL และ busy timeout 5 วินาที
-ปิดโปรเซสด้วย SIGTERM/Ctrl+C: หยุดรับงานใหม่ รอ handler จบ แล้วปิด Gateway และฐานข้อมูล
-HTTP timeout 15 วินาที และ context จำกัดเวลางาน REST/DB
-ไม่เก็บ token ใน log โดยตั้งใจ; ควรจำกัดคนอ่าน log เพราะมี user/role/server IDs และ API errors
-
-## Test และ Build
+ใช้ `uname -m` เพื่อเลือกไฟล์ ถ้าขึ้น `x86_64` ใช้ `amd64` ถ้าขึ้น `aarch64` ใช้ `arm64`
 
 ```sh
-go generate ./features
+version=v1.2.3  # เปลี่ยนเป็นรุ่นที่ดาวน์โหลด
+arch=amd64  # เปลี่ยนเป็น arm64 ตามเครื่อง
+mkdir discord-bot
+tar -xzf "discord-bot-$version-linux-$arch.tar.gz" -C discord-bot
+cd discord-bot
+"./bin/discord-bot-linux-$arch"
+```
+
+กรอกสองค่าเหมือนด้านบน ครั้งถัดไปรันเฉพาะไฟล์ใน `bin/` จากโฟลเดอร์ `discord-bot` เช่น `./bin/discord-bot-linux-amd64`
+
+### ตั้งค่าใหม่และตรวจปัญหา
+
+เติมตัวเลือกท้ายคำสั่งเปิดบอท เช่น `.\discord-bot-windows-amd64.exe -doctor` หรือ `go run ./cmd/botdev run -check`
+
+| ตัวเลือก | ผลลัพธ์ |
+| --- | --- |
+| `-setup` | ตรวจและเปลี่ยน token กับ Server ID ใน `.env` แล้วออก เก็บการตั้งค่าอื่นไว้ เปิดบอทอีกครั้งเพื่อเริ่มใช้ |
+| `-check` | ตรวจรูปแบบ config รายชื่อคำสั่ง ขอบเขต และ intents โดยไม่ต่อ Discord |
+| `-doctor` | ตรวจแบบเดียวกับ `-check` พร้อมทดสอบสิทธิ์เขียนในตำแหน่ง SQLite ตรวจ token และการเข้าถึงเซิร์ฟเวอร์ โดยไม่ลงทะเบียนหรือเปิด Gateway |
+| `-version` | แสดงเวอร์ชัน ระบบ และ CPU |
+| `-plan` | ดูรายการเปลี่ยนแปลงจาก Discord โดยไม่เขียน |
+| `-register` | ซิงก์คำสั่งแล้วออก |
+| `-sync-commands=false` | เปิดบอทที่ตั้งค่าแล้วโดยข้ามการลงทะเบียน |
+
+ตัวแปร environment มีผลเหนือ `.env` ถ้ากำหนด token หรือ Server ID ผ่าน environment ให้แก้ที่นั่น ใช้ `-check -env-file path/to/file` เพื่อตรวจไฟล์โดยไม่อ่าน environment โหมดหลายเซิร์ฟเวอร์ให้แก้ config โดยตรงและ `-doctor` จะข้ามการตรวจรายเซิร์ฟเวอร์
+
+เมื่อรัน binary แบบไม่มี terminal โปรแกรมจะไม่ถามข้อมูลและไม่ลงทะเบียนเอง หากต้องการลงทะเบียนพร้อมเปิดให้ใช้ `-sync-commands` ส่วน systemd เรียก `-register` ก่อนเปิดอยู่แล้ว
+
+## ตั้งค่าใน Discord
+
+1. ลอง `/ping` แล้วเปิด `/help` เพื่อดูตัวอย่างตามหมวด ระบบแสดงเฉพาะคำสั่งที่สิทธิ์และกลุ่มในเซิร์ฟเวอร์อนุญาต
+2. ผู้ดูแลที่มี **Administrator** เปิด `/setup` เลือกห้องต้อนรับ ห้อง log รวม และห้องบันทึก Ticket แต่ละรายการบันทึกทันทีในเซิร์ฟเวอร์ปัจจุบัน เลือกห้องบันทึกที่จำกัดผู้เข้าถึง
+3. ใช้ `/module` เปิดหรือปิดกลุ่ม แล้วตรวจอีกครั้งด้วยบัญชีสมาชิก หากต้องการเปิดให้เลือกรับยศ ให้เปิด Roles ทั้งใน config และ `/module` แล้วเพิ่มยศที่อนุญาตผ่าน `/roleconfig`
+
+![ตัวอย่างสถานะและเมนูจากการทดสอบ /setup ด้วยข้อมูลจำลอง](setup-preview.svg)
+
+การเลือกห้อง Logs จะตั้งห้องสำหรับเสียง ข้อความ สมาชิก และการดูแลเซิร์ฟเวอร์พร้อมกัน หากไม่ได้ตั้งห้อง Ticket แยก ระบบอาจส่งประวัติไปที่ห้องดูแลเซิร์ฟเวอร์ จึงควรเลือกห้อง Ticket ที่จำกัดสิทธิ์ก่อนเปิดบันทึกประวัติ
+
+การเลือกห้องไม่เปลี่ยนค่าใน `.env` หรือเปิด privileged intents ให้เอง ดู [ตารางการตั้งค่า](#อัปเดตและตั้งค่า) ก่อนเปิด Welcome, Logs และ Ticket transcripts ตรวจสิทธิ์ในห้องปลายทางด้วย เพราะแต่ละห้องอาจกำหนดสิทธิ์ต่างกัน
+
+### เมื่อบอทไม่ตอบ
+
+| อาการ | สิ่งที่ควรลอง |
+| --- | --- |
+| ไม่เห็น `/ping` | ตรวจ Server ID ด้วย `-doctor` แล้วดู `-plan` และซิงก์ด้วย `-register` |
+| สมาชิกไม่เห็นคำสั่งหรือปุ่มเดิมใช้ไม่ได้ | ตรวจกลุ่มใน `/module` และสิทธิ์ของสมาชิกในห้องนั้น |
+| ตั้งห้องแล้วไม่มีข้อความ | ตรวจ View Channel, Send Messages และ Embed Links ในห้องปลายทาง ตรวจ intents ด้วย `-check` แล้วเริ่มบอทใหม่หลังแก้ config |
+| คำสั่งหมดเวลา | ตรวจว่ามีผลเกิดขึ้นแล้วหรือยังก่อนสั่งซ้ำ แจ้งชื่อคำสั่งและเวลาที่พบปัญหากับผู้ดูแล ห้ามส่ง Bot Token |
+
+## เปิดตลอดเวลาบน Ubuntu
+
+หยุดบอทที่เปิดใน terminal แล้วรันจากโฟลเดอร์ที่แตกแพ็กเกจ ตัวติดตั้งจะลงทะเบียนคำสั่ง เปิดบอท และตั้งให้เริ่มเองหลัง reboot
+
+```sh
+bash scripts/install.sh
+```
+
+ดูสถานะด้วย `sudo systemctl status discord-bot` และดู log ด้วย `sudo journalctl -u discord-bot -n 50 --no-pager`
+config อยู่ที่ `/etc/discord-bot.env` ส่วน SQLite อยู่ที่ `/var/lib/discord-bot/bot.db`
+
+ตัวติดตั้งจะสร้างสำเนา SQLite ที่ตรวจความสมบูรณ์แล้วจาก `data/bot.db` เมื่อปลายทางยังไม่มีฐานข้อมูล และเก็บต้นฉบับไว้ ถ้ามีไฟล์ WAL หรือ journal ค้างแต่ไม่มีฐานข้อมูลหลัก ให้กู้ข้อมูลก่อนติดตั้ง ถ้าใช้ `DB_PATH` ที่อื่น ให้หยุดบอทและย้ายข้อมูลก่อนติดตั้ง
+
+## สำรองและกู้ข้อมูล
+
+ตัวอย่างสำหรับ PowerShell บน Windows เปลี่ยนชื่อโปรแกรมและ `-db` ให้ตรงกับเครื่องและ `DB_PATH` ที่ใช้จริง สั่งได้โดยไม่ต้องใส่ Bot Token
+
+```powershell
+.\discord-bot-windows-amd64.exe backup -db data/bot.db -out backups/before-update.db
+.\discord-bot-windows-amd64.exe restore -from backups/before-update.db -out recovery/bot.db
+```
+
+- สำรองได้ขณะบอททำงาน คำสั่งเก็บข้อมูลที่ SQLite บันทึกแล้วรวมถึงส่วนที่ยังอยู่ใน WAL และตรวจความสมบูรณ์ของสำเนา ใช้ชื่อไฟล์ใหม่เสมอ
+- กู้ลงโฟลเดอร์แยกก่อน หยุดบอทเดิมแล้วตั้ง `DB_PATH=recovery/bot.db` เพื่อเปิดจากสำเนา ตรวจ `/setup`, Ticket, เวลาห้องเสียงและการเตือนที่ค้างอยู่ ห้ามเปิดสองตัวด้วย token เดียวกัน
+- systemd ใช้ `/var/lib/discord-bot/bot.db` ให้สำรองและกู้ด้วยผู้ใช้ `discord-bot` หยุด service ก่อนสลับไฟล์ เก็บฐานเดิมพร้อมไฟล์ `-wal` และ `-shm` ที่มีอยู่ไว้ด้วยกัน และวางสำเนาที่กู้แล้วแทนที่ตำแหน่งเดิมก่อนเริ่ม service
+- ก่อนอัปเกรด schema บอทเก็บสำเนาข้างฐานเดิมชื่อ `*.pre-migration-*.bak` เมื่อสร้างสำเนาอัตโนมัติครั้งใหม่จะเก็บไม่เกิน 5 ชุดและตัดชุดที่เก่ากว่า 30 วัน สำเนาที่สร้างเองให้ผู้ดูแลกำหนดวันลบและจำกัดสิทธิ์อ่านเฉพาะผู้ดูแลระบบกับบัญชีที่รันบอท เก็บ `.env` แยกจากฐานข้อมูล
+
+## เพิ่มคำสั่ง
+
+```sh
+go run ./cmd/botdev new hello
+```
+
+แก้ `features/hello/feature.go` เพียงไฟล์เดียว เช่น
+
+```go
+func New(_ feature.Dependencies) feature.Module {
+    return feature.Text("hello", "utility", "ทักทายสมาชิก", "สวัสดีครับ!")
+}
+```
+
+ใช้ชื่อโฟลเดอร์และคำสั่งแบบ `lower_snake_case` เช่น `daily_quote` เริ่มด้วย a–z ยาวไม่เกิน 32 ตัว ห้ามใช้คำสงวน Go หรือชื่อที่ต่างกันแค่ตัวพิมพ์เล็กใหญ่ ชื่อกลุ่มอย่าง `utility` ใช้กับ `/help` และ `/module`
+
+หยุดบอทเดิมแล้วใช้ `go run ./cmd/botdev run` เพื่อค้นหาฟีเจอร์ ซิงก์ และเปิดบอทในคำสั่งเดียว เก็บ `features/catalog_generated.go` ที่สร้างอัตโนมัติพร้อมโค้ด ถ้าแก้เฉพาะข้อความตอบกลับ แค่เปิดบอทใหม่ก็ใช้ได้โดยไม่ต้องเขียนคำสั่งไป Discord
+
+### ดูความเปลี่ยนแปลงและลบคำสั่งเก่า
+
+| งาน | คำสั่งจาก source |
+| --- | --- |
+| ตรวจรายชื่อในเครื่อง | `go run ./cmd/botdev run -check` |
+| ดูความต่างกับ Discord | `go run ./cmd/botdev run -plan` |
+| ดูผลรวมถึงคำสั่งที่จะลบ | `go run ./cmd/botdev run -plan -prune` |
+| ซิงก์พร้อมลบคำสั่งเก่าแล้วออก | `go run ./cmd/botdev run -register -prune` |
+
+ใช้ตัวเลือกเดียวกันกับ binary ได้ ดู `scope`, `add`, `edit`, `unchanged` และ `kept_until_prune` ใน log คำสั่งที่นำออกจากโค้ดจะหายจาก `/help` แต่ยังปรากฏใน Discord จนกว่าจะซิงก์ด้วย `-prune` ซึ่งลบ **ทุก slash command ของแอปที่ไม่มีในชุดปัจจุบัน** ภายใน scope นั้น ตรวจรายการ `remove` ก่อนเสมอ
+
+ค่าเริ่มต้นซิงก์เฉพาะ Server ID ที่ตั้งไว้ การย้ายไป global ให้ตั้ง `GLOBAL_COMMANDS=true` แล้วตรวจ `-plan -clear-guild` ก่อนใช้ `-register -clear-guild` เพื่อเก็บกวาด slash commands ของ guild เดิม หากย้ายกลับให้ตั้ง `GLOBAL_COMMANDS=false` แล้วใช้ `-plan -clear-global` ก่อน `-register -clear-global` การล้าง global มีผลทุกเซิร์ฟเวอร์ หากซิงก์ล้มเหลว ให้แก้สาเหตุแล้วรันคำสั่งเดิมอีกครั้ง โปรแกรมจะอ่านสถานะล่าสุดก่อนทำต่อ
+
+<details>
+<summary>โครงสร้างฟีเจอร์และการทดสอบ</summary>
+
+- `features/<name>/feature.go` export `New(d feature.Dependencies) feature.Module` ให้ประกาศคำสั่งและ handler ใน `New` ส่วนงาน Discord และ SQLite ทำใน handler หรือ lifecycle hook เพราะตอนตรวจ config และลงทะเบียนยังไม่มี session หรือ store
+- ใช้ `Group` จาก `internal/guildmodule/groups.go` เพื่อให้ฟีเจอร์อยู่ใน `/help` และจัดการได้จาก `/module` คง group key เดิมเพื่ออ่านค่าจาก SQLite
+- ปุ่มประกาศ `ComponentPrefix` ที่ไม่ซ้ำและ `ComponentHandler` ส่วน event hook ที่เคารพสวิตช์ราย guild ใช้ `Store.IsModuleEnabled` และขอ privileged intents ผ่าน config
+- `internal/feature/` ดูแล registry และสิทธิ์คำสั่ง `internal/commands/` ดูแล routing และการลงทะเบียน `internal/config/` อ่าน config และ `internal/storage/` จัดการ SQLite
+
+```sh
+go run ./cmd/featuregen -check
 go test ./...
 go vet ./...
-mkdir -p bin
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o bin/discord-bot-linux-amd64 .
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o bin/discord-bot-linux-arm64 .
+bash scripts/deploy_test.sh
 ```
 
-ใช้ modernc.org/sqlite จึง cross-compile ได้โดยไม่ใช้ C compiler หรือ SQLite shared library
-Linux ต้องมี CA certificates สำหรับ HTTPS และเข้าถึง Discord ผ่านอินเทอร์เน็ต
-ไม่มีการอ้างตัวเลข RAM ตายตัว: ขึ้นกับ guild metadata, จำนวน event และ Go GC
-ใช้ `systemctl status`/เครื่องมือระบบวัดจริงก่อนกำหนด memory limit
+ชุดทดสอบใช้ Discord และ systemd จำลองโดยไม่ต้องใช้ token จริง การตรวจรับบนเซิร์ฟเวอร์จริงเริ่มจาก `/ping` แล้วลองฟีเจอร์ที่เปิดด้วยบัญชีผู้ใช้ปกติและผู้ดูแล
 
-## Linux + systemd
+</details>
 
-ตัวอย่างสำหรับเครื่องที่มี systemd ใช้ user เฉพาะและติดตั้ง binary ที่ตรง CPU:
+## Build
+
+รันจาก source บนเครื่องที่มี Go 1.26 ขึ้นไป
 
 ```sh
-sudo useradd --system --home /opt/discord-bot --shell /usr/sbin/nologin discord-bot
-sudo install -d -m 755 /opt/discord-bot
-sudo install -m 755 bin/discord-bot-linux-amd64 /opt/discord-bot/discord-bot
-sudo install -m 600 .env.example /etc/discord-bot.env
-sudoedit /etc/discord-bot.env
-# ตั้ง token/guild และ WELCOME_ENABLED; ลบ DB_PATH ออกจากไฟล์นี้
-# เพื่อใช้ /var/lib/discord-bot/bot.db จาก service
-sudo install -m 644 deploy/discord-bot.service /etc/systemd/system/discord-bot.service
-sudo systemctl daemon-reload
-# ลงทะเบียนจากเครื่องพัฒนาด้วย .env ที่ชี้ guild เดียวกันก่อนเปิด service
-go run . -register
-sudo systemctl enable --now discord-bot
-sudo journalctl -u discord-bot -f
+go run ./cmd/botdev build
 ```
 
-อย่าวาง `.env` เพิ่มใน `/opt/discord-bot`; service อ่าน `/etc/discord-bot.env`
-ตั้ง DB_PATH เป็น `/var/lib/discord-bot/bot.db` ถ้าระบุไว้ใน EnvironmentFile เพราะมีลำดับสูงกว่า Environment
-systemd สร้าง data directory ให้เอง; เก็บ binary/config เป็นของ root และให้บอทเขียนได้เฉพาะ data
-อัปเดต binary: stop service → install binary ใหม่ → start service
-สำรอง SQLite แบบง่าย: stop service → copy data directory รวม WAL/SHM ถ้ามี → start service
+คำสั่งนี้สร้าง binary ให้ตรงกับเครื่องปัจจุบันใน `bin/` ถ้าจะส่งไปเครื่องอื่น ให้ระบุ OS และ CPU ของเครื่องปลายทาง
 
-## ตรวจรับกับเซิร์ฟเวอร์จริง
+```sh
+go run ./cmd/botdev build -os linux -arch amd64
+```
 
-หลังใส่ token ให้ลอง /ping, /help, /serverinfo แล้วตรวจว่า non-admin ใช้ /roleconfig ไม่ได้
-ทดสอบ role ที่อนุญาต/ไม่อนุญาต/managed/มี permission/อยู่เหนือบอท และตรวจ add/remove ด้วยสมาชิกปกติ
-เปิด welcome แล้วให้บัญชีทดสอบเข้าเซิร์ฟเวอร์ ตรวจข้อความ/mentions และลอง restart ให้ config ยังอยู่
-ส่ง SIGTERM แล้วตรวจ log shutdown; ทดสอบ reconnect โดยตัดเน็ตชั่วคราว
-การทดสอบอัตโนมัติไม่ต้องใช้ token; การเชื่อมต่อ Discord จริงต้องทำกับ application ของคุณ
+เลือก `-os linux`, `windows` หรือ `darwin` (macOS) กับ `-arch amd64` (x86-64) หรือ `arm64` (ARM64 รวม Apple Silicon) ไฟล์ Windows ลงท้ายด้วย `.exe`
+ส่ง binary ให้ตรงกับเครื่องปลายทางแล้วทำตาม [เริ่มใช้งาน](#เริ่มใช้งาน) ไฟล์เดียวใช้ข้ามระบบปฏิบัติการหรือสถาปัตยกรรม CPU ไม่ได้
 
-## เอกสารต้นทาง
+### สร้างแพ็กเกจทั้ง 6 แบบ
 
-- [DiscordGo](https://github.com/bwmarrin/discordgo)
-- [Discord Gateway intents](https://github.com/discord/discord-api-docs/blob/main/developers/events/gateway.mdx)
-- [Discord permissions](https://github.com/discord/discord-api-docs/blob/main/developers/topics/permissions.mdx)
-- [Pure Go SQLite](https://pkg.go.dev/modernc.org/sqlite)
+```sh
+go run ./cmd/botdev release
+```
+
+ได้ไฟล์พร้อมแจกและ `SHA256SUMS` ใน `bin/releases/dev/` ตรวจชุดนี้ด้วย `python scripts/verify_release.py bin/releases/dev` (Python 3.9 ขึ้นไป บน Ubuntu ใช้ `python3`) ถ้าสร้างซ้ำให้ใช้ `-out bin/recheck` เพื่อเก็บผลอีกชุด โปรแกรมจะไม่ทับโฟลเดอร์เดิม
+
+<details>
+<summary>ขั้นตอนออกเวอร์ชันสำหรับผู้ดูแล</summary>
+
+1. ใช้ checkout ของ commit ที่ต้องการออกและ Go รุ่นเดียวกัน ตรวจ catalog ด้วย `go run ./cmd/featuregen -check` แล้วสร้างด้วย `go run ./cmd/botdev release -version v1.2.3` ตรวจใน `bin/releases/v1.2.3/` เวอร์ชันต้องอยู่ในรูป `vX.Y.Z`
+2. GitHub Actions ทดสอบทุก push และ PR รวมถึงการติดตั้งและ rollback บน Ubuntu ด้วยโปรแกรมจำลองการเชื่อมต่อ Discord ดูชุดทดสอบชื่อ `packages` ใน Actions ได้ 7 วัน
+3. เมื่อ push tag รุ่นจริงและทุกขั้นผ่าน ระบบจะสร้าง GitHub Release แบบร่างจากไฟล์ชุดที่ตรวจแล้ว เจ้าของ repo เป็นผู้ตรวจไฟล์ checksum บันทึกรุ่น และวิธีอัปเกรดก่อนกด Publish ด้วยตนเอง
+
+โปรเจกต์ใช้ [MIT License](LICENSE) ทุกแพ็กเกจมีไฟล์ LICENSE
+
+</details>
+
+## อัปเดตและตั้งค่า
+
+**อัปเดตไฟล์เดี่ยว** หยุดบอท สำรอง `.env` และโฟลเดอร์ `data/` แล้วเปลี่ยนเฉพาะ binary ตรวจด้วย `-version` และ `-check` จากโฟลเดอร์เดิมก่อนเปิดใหม่
+
+**อัปเดต Ubuntu ที่ใช้ systemd** แตกแพ็กเกจใหม่ในโฟลเดอร์แยกแล้วรันคำสั่งนี้จากโฟลเดอร์นั้น เปลี่ยนเป็น `arm64` ตามเครื่องที่ใช้
+
+```sh
+bash scripts/update.sh --binary bin/discord-bot-linux-amd64
+```
+
+ถ้า Ubuntu มี source และ Go ครบ ใช้ `bash scripts/update.sh --source` เพื่อ build ก่อนอัปเดต
+
+**แก้ config** จากโฟลเดอร์ที่ยังไม่มี `.env` ให้คัดลอก config ปัจจุบันมาแก้แล้วส่งกลับเข้า service
+
+```sh
+(umask 077; sudo cat /etc/discord-bot.env > .env)
+nano .env
+bash scripts/update.sh --config .env
+```
+
+ตอนอัปเกรดจากรุ่นเก่า ให้ส่ง `--binary` และ `--config` ในคำสั่งเดียวเพื่อให้ binary ใหม่ตรวจ config ได้ เมื่อเริ่มระบบล้มเหลว สคริปต์จะคืน binary, systemd unit และ config ชุดเดิม การย้อนโปรแกรมไม่ย้อนข้อมูล SQLite ให้เก็บสำเนาแยกก่อนอัปเดต
+
+| ต้องการเปิด | ค่าใน `.env` | สิ่งที่ต้องตั้งเพิ่ม |
+| --- | --- | --- |
+| ต้อนรับสมาชิก | `WELCOME_ENABLED=true` | Server Members Intent และห้องจาก `/welcome` |
+| Member logs และตรวจ kick/timeout จาก event | `MEMBER_LOGS_ENABLED=true` | Server Members Intent และห้องจาก `/logconfig` |
+| ล็อกการลบและแก้ไขข้อความ | `MESSAGE_LOGS_ENABLED=true` | Message Content Intent และห้องจาก `/logconfig` |
+| บันทึกประวัติก่อนปิด Ticket | `TICKET_TRANSCRIPTS_ENABLED=true` | Message Content Intent และสิทธิ์ View Channel, Read Message History |
+| ยศแบบเลือกเอง | `ROLES_ENABLED=true` | สิทธิ์ Manage Roles เปิดกลุ่ม Roles ใน `/module` และอนุญาตยศด้วย `/roleconfig` |
+| หลายเซิร์ฟเวอร์ | `MULTI_GUILD=true` และ `GLOBAL_COMMANDS=true` | เชิญบอทเข้าแต่ละเซิร์ฟเวอร์ |
+
+เปิด privileged intents ที่ [Discord Developer Portal](https://discord.com/developers/applications) ก่อนเปลี่ยน config ค่าเริ่มต้นใช้เซิร์ฟเวอร์เดียวและปิด member/message logs ถ้าอัปเกรดจากรุ่นที่ใช้ logs เหล่านี้อยู่ ให้เปิดค่าที่ใช้ก่อนอัปเดต
+
+### การปิด Ticket
+
+เปิด `TICKET_TRANSCRIPTS_ENABLED=true` หรือใช้ `MESSAGE_LOGS_ENABLED=true` ที่เปิดอยู่แล้ว จากนั้นเริ่มบอทใหม่ เลือกห้อง log ที่จำกัดสิทธิ์และให้บอทส่งไฟล์ได้ด้วย `/logconfig`
+
+บอทส่งประวัติ HTML เรียงจากเก่าไปใหม่ไปยังห้อง log ตามลำดับ `ticket`, `mod`, `all` โดยเลือกห้องแรกที่ตั้งไว้ แล้วพยายามส่งสำเนาทาง DM ให้เจ้าของ หากไม่มีห้อง log จะใช้ DM เป็นปลายทางหลัก ไฟล์แนบแสดงเป็นลิงก์
+
+เจ้าของ Ticket ทีมสนับสนุนที่กำหนด หรือผู้ดูแลปิดห้องผ่านปุ่มได้ บอทตรวจสิทธิ์ซ้ำเมื่อยืนยัน ห้ามเลือก @everyone เป็นทีมสนับสนุน
+
+หากข้อความเปลี่ยนระหว่างส่งไฟล์ หรืออ่านประวัติหรือส่งไฟล์ไปปลายทางหลักได้ไม่ครบ ห้องจะยังเปิดอยู่ ให้ตรวจสิทธิ์และลองปิดอีกครั้ง ถ้าโปรแกรมหยุดหลังส่งครบ บอทจะตรวจประวัติเมื่อเริ่มใหม่และปิดห้องต่อเมื่อข้อมูลตรงกับที่บันทึกไว้ หากมีงานปิดค้างจากรุ่นที่บันทึกลายนิ้วมือ HTML แบบเดิม ให้ตรวจห้องและสั่งปิดอีกครั้ง อาจได้รับไฟล์ประวัติซ้ำ
+
+<details>
+<summary>ข้อกำหนดของยศแบบเลือกเอง</summary>
+
+บอทรับเฉพาะยศใน allowlist ที่ไม่มี server permissions และอยู่ต่ำกว่ายศบอท พร้อมปฏิเสธ managed roles และ @everyone ให้ตรวจสิทธิ์เฉพาะห้องก่อนอนุญาตยศ เพราะ channel overwrites ยังให้สิทธิ์เข้าห้องได้ การนำยศออกจาก allowlist จะหยุดการเลือกยศนั้น ส่วนสมาชิกที่มียศอยู่แล้วต้องให้ผู้ดูแลจัดการ
+
+</details>
+
+## คำสั่งที่ใช้บ่อย
+
+| งาน | คำสั่ง |
+| --- | --- |
+| เริ่มต้นและดูระบบ | `/ping`, `/help`, `/setup`, `/status`, `/module` |
+| จัดการสมาชิกและห้อง | `/ban`, `/unban`, `/kick`, `/timeout`, `/untimeout`, `/warn`, `/purge` |
+| นัดเล่นเกมและเปิด Ticket | `/party`, `/ticket` |
+| บันทึกกิจกรรมและเวลาห้องเสียง | `/logconfig`, `/voiceactivity`, `/voicetop` |
+| ต้อนรับและจัดการยศ | `/welcome`, `/role`, `/roleconfig` |
+| ดูข้อมูล โพล และเตือนความจำ | `/avatar`, `/userinfo`, `/serverinfo`, `/roleinfo`, `/poll`, `/remind`, `/timestamp` |
+| สุ่มและเล่นสนุก | `/roll`, `/coinflip`, `/choose` |

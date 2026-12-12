@@ -2,48 +2,113 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $(uname -s) == Linux ]] || { echo 'Run update.sh on the Ubuntu server.' >&2; exit 1; }
-case "$(uname -m)" in x86_64) target_arch=amd64;; aarch64) target_arch=arm64;; *) echo 'Unsupported CPU' >&2;exit 1;; esac
-if [[ $# -eq 0 ]] || [[ "${1:-}" == "bin/discord-bot" ]] || [[ "${1:-}" == "discord-bot" ]]; then
-  if ! command -v go >/dev/null && [[ -f "bin/discord-bot-linux-$target_arch" ]]; then
-    echo "Using pre-built bin/discord-bot-linux-$target_arch"
-    binary="bin/discord-bot-linux-$target_arch"
-  else
-    GOOS=linux GOARCH="$target_arch" ./scripts/build.sh
-    binary="bin/discord-bot-linux-$target_arch"
-  fi
-else
-  binary="$1"
-fi
-[[ -f "$binary" ]] || { echo "Binary not found: $binary" >&2; exit 1; }
-sudo -v
-sudo test -f /opt/discord-bot/discord-bot || { echo 'Run scripts/install.sh first.' >&2; exit 1; }
-sudo test -f /etc/discord-bot.env
+case "$(uname -m)" in x86_64) target_arch=amd64;; aarch64) target_arch=arm64;; *) echo 'Unsupported CPU' >&2; exit 1;; esac
 
-# Automatically sync .env to /etc/discord-bot.env if .env exists
-if [[ -f .env ]]; then
-  echo "Syncing .env to /etc/discord-bot.env..."
-  env_temp=$(mktemp)
-  awk '!/^[[:space:]]*(export[[:space:]]+)?DB_PATH[[:space:]]*=/' .env > "$env_temp"
-  sudo install -m 600 "$env_temp" /etc/discord-bot.env
-  rm -f "$env_temp"
+app_dir=/opt/discord-bot
+live_binary=$app_dir/discord-bot
+live_config=/etc/discord-bot.env
+live_unit=/etc/systemd/system/discord-bot.service
+binary=
+config=
+build=false
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --source) build=true; shift;;
+    --binary) binary="${2:?Supply a path after --binary}"; shift 2;;
+    --config) config="${2:?Supply a path after --config}"; shift 2;;
+    -*) echo "Unknown argument: $1" >&2; exit 2;;
+    *) binary="$1"; shift;;
+  esac
+done
+if "$build" && [[ -n "$binary" ]]; then
+  echo 'Choose either --source or --binary.' >&2
+  exit 2
 fi
-# Take a lock before deployment. Build errors above do not interrupt the live bot.
-exec 9>/tmp/discord-bot-update.lock
-flock -n 9 || { echo 'Another update is running.' >&2; exit 1; }
-sudo install -m 755 "$binary" /opt/discord-bot/discord-bot.next
-sudo cp -p /opt/discord-bot/discord-bot /opt/discord-bot/discord-bot.previous
-sudo cp -p /etc/systemd/system/discord-bot.service /opt/discord-bot/service.previous
-sudo systemctl stop discord-bot
-sudo mv /opt/discord-bot/discord-bot.next /opt/discord-bot/discord-bot
-sudo install -m 644 deploy/discord-bot.service /etc/systemd/system/discord-bot.service
-sudo systemctl daemon-reload
-if ! sudo systemctl restart discord-bot; then
-  echo 'Startup/registration failed. Restoring previous program and service.' >&2
-  sudo cp -p /opt/discord-bot/discord-bot.previous /opt/discord-bot/discord-bot
-  sudo cp -p /opt/discord-bot/service.previous /etc/systemd/system/discord-bot.service
-  sudo systemctl daemon-reload
-  sudo systemctl restart discord-bot || true
-  echo 'Inspect: sudo journalctl -u discord-bot -n 50' >&2
+if "$build" || [[ -z "$binary" && -z "$config" ]]; then
+  if [[ ! -f scripts/build.sh ]]; then
+    echo 'Source build requires a repository checkout. For a package, use --binary bin/discord-bot-linux-'"$target_arch"'.' >&2
+    exit 1
+  fi
+  GOOS=linux GOARCH="$target_arch" bash scripts/build.sh
+  binary="bin/discord-bot-linux-$target_arch"
+fi
+if [[ -n "$binary" && ! -f "$binary" ]]; then
+  echo "Binary not found: $binary" >&2
   exit 1
 fi
-sudo systemctl --no-pager status discord-bot
+if [[ -n "$config" && ! -f "$config" ]]; then
+  echo "Config not found: $config" >&2
+  exit 1
+fi
+
+sudo -v
+# Hold the lock across snapshots, live changes and recovery.
+exec 9>>/tmp/discord-bot-update.lock
+flock -n 9 || { echo 'Another install or update is running.' >&2; exit 1; }
+sudo test -f "$live_binary" || { echo 'Run scripts/install.sh first.' >&2; exit 1; }
+sudo test -f "$live_config"
+sudo test -f "$live_unit"
+
+backup=$(sudo mktemp -d "$app_dir/.update.XXXXXX")
+swapping=false
+was_active=false
+cleanup() {
+  status=$?
+  trap - EXIT
+  set +e
+  if "$swapping"; then
+    echo 'Update failed. Restoring the prior binary, systemd unit and config.' >&2
+    sudo systemctl stop discord-bot
+    if ! { sudo cp -p "$backup/binary" "$live_binary" &&
+      sudo cp -p "$backup/unit" "$live_unit" &&
+      sudo cp -p "$backup/config" "$live_config" &&
+      sudo systemctl daemon-reload &&
+      { ! "$was_active" || sudo systemctl start discord-bot; }; }; then
+      echo "Automatic recovery failed. Previous files are in $backup." >&2
+      exit 1
+    fi
+  fi
+  sudo rm -f "$backup/binary" "$backup/unit" "$backup/config" "$backup/next-binary" "$backup/next-config"
+  sudo rmdir "$backup"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+sudo cp -p "$live_binary" "$backup/binary"
+sudo cp -p "$live_unit" "$backup/unit"
+sudo cp -p "$live_config" "$backup/config"
+if [[ -n "$binary" ]]; then
+  sudo install -m 755 "$binary" "$backup/next-binary"
+fi
+verify_config="$live_config"
+if [[ -n "$config" ]]; then
+  # systemd owns the database path. Never place the uploaded token in a public temp file.
+  awk '!/^[[:space:]]*(export[[:space:]]+)?DB_PATH[[:space:]]*=/' "$config" | sudo tee "$backup/next-config" >/dev/null
+  sudo chmod 600 "$backup/next-config"
+  verify_config="$backup/next-config"
+fi
+verifier="$live_binary"
+if [[ -n "$binary" ]]; then
+  verifier="$backup/next-binary"
+fi
+sudo "$verifier" -check -env-file "$verify_config"
+
+if sudo systemctl is-active --quiet discord-bot; then
+  was_active=true
+fi
+swapping=true
+sudo systemctl stop discord-bot
+if [[ -n "$binary" ]]; then
+  sudo mv "$backup/next-binary" "$live_binary"
+  sudo install -m 644 deploy/discord-bot.service "$live_unit"
+fi
+if [[ -n "$config" ]]; then
+  sudo install -m 600 "$backup/next-config" "$live_config"
+fi
+sudo systemctl daemon-reload
+sudo systemctl start discord-bot
+sudo systemctl is-active --quiet discord-bot
+swapping=false
+echo 'Discord bot is active.'

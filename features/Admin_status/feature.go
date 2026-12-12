@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
@@ -23,7 +22,9 @@ func New(d feature.Dependencies) feature.Module {
 	adminPerm := int64(discordgo.PermissionAdministrator)
 
 	return feature.Module{
-		Name: "Admin_status",
+		Name:          "Admin_status",
+		Group:         "moderation",
+		AlwaysEnabled: true,
 		Start: func(_ context.Context, _ *discordgo.Session) error {
 			startTime = time.Now()
 			return nil
@@ -59,11 +60,10 @@ func (h *handler) executeStatus(ctx context.Context, s *discordgo.Session, i *di
 	goVersion := runtime.Version()
 	osArch := fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH)
 
-	var ru syscall.Rusage
-	_ = syscall.Getrusage(syscall.RUSAGE_SELF, &ru)
-	userCPUTime := time.Duration(ru.Utime.Sec)*time.Second + time.Duration(ru.Utime.Usec)*time.Microsecond
-	sysCPUTime := time.Duration(ru.Stime.Sec)*time.Second + time.Duration(ru.Stime.Usec)*time.Microsecond
-	totalCPUTime := userCPUTime + sysCPUTime
+	cpuTime := "ไม่มีข้อมูล"
+	if elapsed, ok := processCPUTime(); ok {
+		cpuTime = elapsed.Round(time.Millisecond).String()
+	}
 
 	// Gateway Latency
 	latency := s.HeartbeatLatency().Round(time.Millisecond)
@@ -95,7 +95,7 @@ func (h *handler) executeStatus(ctx context.Context, s *discordgo.Session, i *di
 			{
 				Name: "⚡ หน่วยประมวลผล (CPU & OS)",
 				Value: fmt.Sprintf("• CPU Cores: **%d คอร์**\n• CPU Time สะสม: **%s**\n• Goroutines: **%d ตัว**\n• ระบบปฏิบัติการ: `%s`",
-					numCPU, totalCPUTime.Round(time.Millisecond), numGoroutines, osArch),
+					numCPU, cpuTime, numGoroutines, osArch),
 				Inline: true,
 			},
 			{

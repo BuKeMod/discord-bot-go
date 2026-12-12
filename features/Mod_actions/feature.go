@@ -30,7 +30,7 @@ func New(d feature.Dependencies) feature.Module {
 	maxTimeout := float64(40320) // 28 days
 
 	return feature.Module{
-		Name: "Mod_actions",
+		Name: "Mod_actions", Group: "moderation",
 		Commands: []feature.Command{
 			{
 				Definition: &discordgo.ApplicationCommand{
@@ -564,4 +564,3 @@ func (h *handler) sendModEmbed(s *discordgo.Session, guildID string, color int, 
 
 	_, _ = s.ChannelMessageSendEmbed(channelID, embed)
 }
-

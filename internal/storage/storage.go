@@ -3,16 +3,23 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 
 	_ "modernc.org/sqlite"
+	"personal-discord-bot/internal/guildmodule"
 )
 
 type Store struct{ db *sql.DB }
 type Welcome struct{ Channel, Message string }
 
 func Open(path string) (*Store, error) {
+	info, statErr := os.Stat(path)
+	existingDatabase := statErr == nil && info.Size() > 0
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return nil, statErr
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
@@ -22,17 +29,19 @@ func Open(path string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
- 	_, err = db.Exec(`PRAGMA busy_timeout=5000;
+	_, err = db.Exec(`PRAGMA busy_timeout=5000;
  PRAGMA journal_mode=WAL;
- CREATE TABLE IF NOT EXISTS welcome (guild TEXT PRIMARY KEY, channel TEXT NOT NULL, message TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS allowed_roles (guild TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY(guild, role));
- CREATE TABLE IF NOT EXISTS log_channels (guild TEXT NOT NULL, log_type TEXT NOT NULL, channel TEXT NOT NULL, PRIMARY KEY(guild, log_type));
- CREATE TABLE IF NOT EXISTS warns (id TEXT PRIMARY KEY, guild TEXT NOT NULL, user TEXT NOT NULL, moderator TEXT NOT NULL, reason TEXT NOT NULL, created_at INTEGER NOT NULL);
- CREATE INDEX IF NOT EXISTS idx_warns_user ON warns(guild, user);
- CREATE TABLE IF NOT EXISTS ticket_config (guild TEXT PRIMARY KEY, category TEXT NOT NULL DEFAULT '', support_role TEXT NOT NULL DEFAULT '', ticket_counter INTEGER NOT NULL DEFAULT 0);
- CREATE TABLE IF NOT EXISTS tickets (channel_id TEXT PRIMARY KEY, guild TEXT NOT NULL, owner_id TEXT NOT NULL, ticket_num INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'open', created_at INTEGER NOT NULL);
- CREATE INDEX IF NOT EXISTS idx_tickets_owner ON tickets(guild, owner_id, status);
- CREATE TABLE IF NOT EXISTS guild_modules (guild TEXT NOT NULL, module TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY(guild, module));`)
+`)
+	if err == nil {
+		var version int
+		err = db.QueryRow("PRAGMA user_version").Scan(&version)
+		if err == nil && existingDatabase && version < len(migrations) {
+			err = SnapshotBeforeMigration(path)
+		}
+	}
+	if err == nil {
+		err = migrate(db)
+	}
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -66,6 +75,17 @@ func (s *Store) Allowed(ctx context.Context, guild, role string) (bool, error) {
 	return count > 0, err
 }
 
+// TicketLogTarget is shared by the setup panel and transcript delivery.
+// An empty result means delivery to the ticket owner's DM.
+func TicketLogTarget(logs map[string]string) string {
+	for _, kind := range []string{"ticket", "mod", "all"} {
+		if id := logs[kind]; id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
 func (s *Store) LogChannel(ctx context.Context, guild, logType string) (string, error) {
 	var ch string
 	err := s.db.QueryRowContext(ctx, "SELECT channel FROM log_channels WHERE guild=? AND log_type=?", guild, logType).Scan(&ch)
@@ -75,17 +95,30 @@ func (s *Store) LogChannel(ctx context.Context, guild, logType string) (string, 
 	return ch, err
 }
 
+// SetGeneralLogChannel keeps private ticket transcripts on their own destination.
+func (s *Store) SetGeneralLogChannel(ctx context.Context, guild, channel string) error {
+	return s.setLogChannels(ctx, guild, channel, "voice", "message", "member", "mod")
+}
+
 func (s *Store) SetLogChannel(ctx context.Context, guild, logType, channel string) error {
 	if logType == "all" {
-		for _, t := range []string{"voice", "message", "member", "mod", "ticket"} {
-			if err := s.SetLogChannel(ctx, guild, t, channel); err != nil {
-				return err
-			}
-		}
-		return nil
+		return s.setLogChannels(ctx, guild, channel, "voice", "message", "member", "mod", "ticket")
 	}
-	_, err := s.db.ExecContext(ctx, "INSERT INTO log_channels(guild, log_type, channel) VALUES(?,?,?) ON CONFLICT(guild, log_type) DO UPDATE SET channel=excluded.channel", guild, logType, channel)
-	return err
+	return s.setLogChannels(ctx, guild, channel, logType)
+}
+
+func (s *Store) setLogChannels(ctx context.Context, guild, channel string, kinds ...string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, kind := range kinds {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO log_channels(guild,log_type,channel) VALUES(?,?,?) ON CONFLICT(guild,log_type) DO UPDATE SET channel=excluded.channel", guild, kind, channel); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) DeleteLogChannel(ctx context.Context, guild, logType string) error {
@@ -184,7 +217,9 @@ func (s *Store) NextTicketNumber(ctx context.Context, guild string) (int, error)
 	}
 	defer tx.Rollback()
 
-	_, _ = tx.ExecContext(ctx, "INSERT OR IGNORE INTO ticket_config(guild, category, support_role, ticket_counter) VALUES(?, '', '', 0)", guild)
+	if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO ticket_config(guild, category, support_role, ticket_counter) VALUES(?, '', '', 0)", guild); err != nil {
+		return 0, err
+	}
 	var count int
 	if err := tx.QueryRowContext(ctx, "SELECT ticket_counter FROM ticket_config WHERE guild=?", guild).Scan(&count); err != nil {
 		return 0, err
@@ -236,30 +271,40 @@ func (s *Store) GetTicket(ctx context.Context, channelID string) (*TicketInfo, e
 	return &t, nil
 }
 
-// IsModuleEnabled checks whether a module is enabled for a guild.
-// Default for all modules is true, except "roles" which is false by default.
-func (s *Store) IsModuleEnabled(ctx context.Context, guild, module string) bool {
-	if s == nil || s.db == nil || guild == "" {
-		return true
+// ModuleEnabled reports whether a module is enabled. An absent setting uses
+// the group's default; storage failures are returned to callers for fail-closed handling.
+func (s *Store) ModuleEnabled(ctx context.Context, guild, module string) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, errors.New("storage unavailable")
+	}
+	if guild == "" {
+		return false, errors.New("guild is required")
 	}
 	var enabled int
 	err := s.db.QueryRowContext(ctx, "SELECT enabled FROM guild_modules WHERE guild=? AND module=?", guild, module).Scan(&enabled)
 	if err == sql.ErrNoRows {
-		if module == "roles" {
-			return false
-		}
-		return true
+		group, ok := guildmodule.Lookup(module)
+		return !ok || group.DefaultEnabled, nil
 	}
 	if err != nil {
-		return true // fail open on error
+		return false, err
 	}
-	return enabled == 1
+	return enabled == 1, nil
+}
+
+// IsModuleEnabled preserves the legacy API and fails closed on storage errors.
+func (s *Store) IsModuleEnabled(ctx context.Context, guild, module string) bool {
+	enabled, err := s.ModuleEnabled(ctx, guild, module)
+	return err == nil && enabled
 }
 
 // SetModuleEnabled updates the toggle status of a module for a guild.
 func (s *Store) SetModuleEnabled(ctx context.Context, guild, module string, enabled bool) error {
 	if s == nil || s.db == nil {
-		return nil
+		return errors.New("storage unavailable")
+	}
+	if guild == "" {
+		return errors.New("guild is required")
 	}
 	val := 0
 	if enabled {
@@ -269,19 +314,64 @@ func (s *Store) SetModuleEnabled(ctx context.Context, guild, module string, enab
 	return err
 }
 
-// GetGuildModules returns the enabled/disabled status of all toggleable modules for a guild.
-func (s *Store) GetGuildModules(ctx context.Context, guild string) (map[string]bool, error) {
-	allModules := []string{"moderation", "logs", "tickets", "party", "voice", "welcome", "roles", "fun", "utility"}
-	res := make(map[string]bool)
-	for _, m := range allModules {
-		if m == "roles" {
-			res[m] = false
-		} else {
-			res[m] = true
+// ToggleModuleEnabled atomically reads and flips a module's effective setting.
+func (s *Store) ToggleModuleEnabled(ctx context.Context, guild, module string) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, errors.New("storage unavailable")
+	}
+	if guild == "" {
+		return false, errors.New("guild is required")
+	}
+	initial := 0
+	group, ok := guildmodule.Lookup(module)
+	if !ok || !group.DefaultEnabled {
+		initial = 1
+	}
+	var enabled int
+	err := s.db.QueryRowContext(ctx, `INSERT INTO guild_modules(guild,module,enabled) VALUES(?,?,?)
+		ON CONFLICT(guild,module) DO UPDATE SET enabled=1-guild_modules.enabled
+		RETURNING enabled`, guild, module, initial).Scan(&enabled)
+	return enabled == 1, err
+}
+
+// SetGuildModulesEnabled changes every toggleable group in one transaction.
+func (s *Store) SetGuildModulesEnabled(ctx context.Context, guild string, enabled bool) error {
+	if s == nil || s.db == nil {
+		return errors.New("storage unavailable")
+	}
+	if guild == "" {
+		return errors.New("guild is required")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	value := 0
+	if enabled {
+		value = 1
+	}
+	stmt, err := tx.PrepareContext(ctx, "INSERT INTO guild_modules(guild,module,enabled) VALUES(?,?,?) ON CONFLICT(guild,module) DO UPDATE SET enabled=excluded.enabled")
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, group := range guildmodule.Groups() {
+		if _, err = stmt.ExecContext(ctx, guild, group.Key, value); err != nil {
+			return err
 		}
 	}
+	return tx.Commit()
+}
+
+// GetGuildModules returns the enabled/disabled status of all toggleable modules for a guild.
+func (s *Store) GetGuildModules(ctx context.Context, guild string) (map[string]bool, error) {
+	res := make(map[string]bool)
+	for _, group := range guildmodule.Groups() {
+		res[group.Key] = group.DefaultEnabled
+	}
 	if s == nil || s.db == nil || guild == "" {
-		return res, nil
+		return res, errors.New("storage unavailable or guild is required")
 	}
 	rows, err := s.db.QueryContext(ctx, "SELECT module, enabled FROM guild_modules WHERE guild=?", guild)
 	if err != nil {
@@ -291,11 +381,10 @@ func (s *Store) GetGuildModules(ctx context.Context, guild string) (map[string]b
 	for rows.Next() {
 		var mod string
 		var en int
-		if err := rows.Scan(&mod, &en); err == nil {
-			res[mod] = (en == 1)
+		if err := rows.Scan(&mod, &en); err != nil {
+			return nil, err
 		}
+		res[mod] = (en == 1)
 	}
 	return res, rows.Err()
 }
-
-

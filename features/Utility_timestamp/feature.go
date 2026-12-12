@@ -13,7 +13,7 @@ func New(_ feature.Dependencies) feature.Module {
 	for _, v := range []string{"t", "T", "d", "D", "f", "F", "R"} {
 		styles = append(styles, &discordgo.ApplicationCommandOptionChoice{Name: v, Value: v})
 	}
-	return feature.Module{Name: "Utility_timestamp", Commands: []feature.Command{{Definition: &discordgo.ApplicationCommand{Name: "timestamp", Description: "สร้าง Discord timestamp ที่แสดงตามเขตเวลาผู้ดู", Options: []*discordgo.ApplicationCommandOption{u.TextOption("time", "เช่น 2026-10-01T20:00:00+07:00 หรือ Unix seconds", true, 80), {Type: discordgo.ApplicationCommandOptionString, Name: "style", Description: "รูปแบบ (ค่าเริ่มต้น F)", Choices: styles}}}, Execute: run}}}
+	return feature.Module{Name: "Utility_timestamp", Group: "utility", Commands: []feature.Command{{Definition: &discordgo.ApplicationCommand{Name: "timestamp", Description: "สร้าง Discord timestamp ที่แสดงตามเขตเวลาผู้ดู", Options: []*discordgo.ApplicationCommandOption{u.TextOption("time", "เช่น 2026-10-01T20:00:00+07:00 หรือ Unix seconds", true, 80), {Type: discordgo.ApplicationCommandOptionString, Name: "style", Description: "รูปแบบ (ค่าเริ่มต้น F)", Choices: styles}}}, Execute: run}}}
 }
 func run(_ context.Context, _ *discordgo.Session, i *discordgo.InteractionCreate) (string, error) {
 	t, err := u.Time(u.String(i, "time", ""))

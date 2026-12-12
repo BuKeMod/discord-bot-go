@@ -16,7 +16,7 @@ func New(d feature.Dependencies) feature.Module {
 	admin := int64(discordgo.PermissionAdministrator)
 
 	return feature.Module{
-		Name: "Logs_config",
+		Name: "Logs_config", Group: "logs",
 		Commands: []feature.Command{
 			{
 				Definition: &discordgo.ApplicationCommand{

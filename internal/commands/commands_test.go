@@ -15,6 +15,43 @@ import (
 	"personal-discord-bot/internal/storage"
 )
 
+func TestAdminPanelReportsFailedBulkChange(t *testing.T) {
+	store, err := storage.Open(filepath.Join(t.TempDir(), "modules.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	reg, err := features.New(feature.Dependencies{Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.SQL().Exec(`CREATE TRIGGER fail_bulk BEFORE INSERT ON guild_modules WHEN NEW.module='party' BEGIN SELECT RAISE(ABORT,'private failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	var reply string
+	session, _ := discordgo.New("Bot test")
+	session.Client = &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(r.Body)
+		reply = string(body)
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("{}"))}, err
+	})}
+	h := Handler{Registry: reg, Store: store, Config: config.Config{GuildID: "g"}}
+	action := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+		ID: "id", Token: "fixture", GuildID: "g", Type: discordgo.InteractionMessageComponent,
+		Member: &discordgo.Member{User: &discordgo.User{ID: "admin"}, Permissions: discordgo.PermissionAdministrator},
+		Data:   discordgo.MessageComponentInteractionData{CustomID: "module_action_disable_all"},
+	}}
+	h.Handle(session, action)
+	if !strings.Contains(reply, "บันทึกการตั้งค่าไม่สำเร็จ") || strings.Contains(reply, "private failure") {
+		t.Fatalf("unexpected failure reply %s", reply)
+	}
+	action.Data = discordgo.MessageComponentInteractionData{CustomID: "module_action_refresh"}
+	h.Handle(session, action)
+	if !strings.Contains(reply, "Moderation**: 🟢") || !strings.Contains(reply, "Roles**: 🔴") {
+		t.Fatalf("unexpected panel after rollback %s", reply)
+	}
+}
+
 func TestModuleInterception(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "test.db")
 	store, err := storage.Open(dbPath)
@@ -23,14 +60,7 @@ func TestModuleInterception(t *testing.T) {
 	}
 	defer store.Close()
 
-	ctx := context.Background()
 	guildID := "guild-123"
-
-	// Disable 'fun' module in guild-123
-	if err := store.SetModuleEnabled(ctx, guildID, "fun", false); err != nil {
-		t.Fatal(err)
-	}
-
 	reg, err := features.New(feature.Dependencies{Store: store})
 	if err != nil {
 		t.Fatal(err)
@@ -50,6 +80,15 @@ func TestModuleInterception(t *testing.T) {
 		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("{}"))}, nil
 	})}
 
+	disable := func(group string) {
+		h.Handle(s, &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+			ID: "toggle", Token: "fixture", GuildID: guildID, Type: discordgo.InteractionMessageComponent,
+			Member: &discordgo.Member{User: &discordgo.User{ID: "admin"}, Permissions: discordgo.PermissionAdministrator},
+			Data:   discordgo.MessageComponentInteractionData{CustomID: "module_toggle_select", Values: []string{group}},
+		}})
+		capturedBody = ""
+	}
+	disable("fun")
 	// 1. Execute 'roll' command (belongs to 'fun') -> should respond with disabled warning
 	rollCmd := &discordgo.InteractionCreate{
 		Interaction: &discordgo.Interaction{
@@ -72,9 +111,7 @@ func TestModuleInterception(t *testing.T) {
 	}
 
 	// 2. Component belonging to party module when party is disabled
-	if err := store.SetModuleEnabled(ctx, guildID, "party", false); err != nil {
-		t.Fatal(err)
-	}
+	disable("party")
 	capturedBody = ""
 	partyBtn := &discordgo.InteractionCreate{
 		Interaction: &discordgo.Interaction{
@@ -114,5 +151,18 @@ func TestModuleInterception(t *testing.T) {
 	h.Handle(s, otherGuildCmd)
 	if strings.Contains(capturedBody, "ซึ่งถูกปิดใช้งาน") {
 		t.Fatalf("roll should be enabled in guild-456: %s", capturedBody)
+	}
+}
+
+func TestCommandFailureAudience(t *testing.T) {
+	err := &discordgo.RESTError{Response: &http.Response{StatusCode: 403}, ResponseBody: []byte("private details")}
+	for _, admin := range []bool{true, false} {
+		msg := commandFailure("ticket", err, admin)
+		if strings.Contains(msg, "private") || !strings.Contains(msg, "/ticket") || strings.Contains(msg, "/setup") != admin {
+			t.Fatal(msg)
+		}
+	}
+	if !strings.Contains(commandFailure("ping", context.DeadlineExceeded, false), "นานเกินไป") {
+		t.Fatal("missing timeout hint")
 	}
 }

@@ -9,7 +9,7 @@ import (
 )
 
 func New(_ feature.Dependencies) feature.Module {
-	return feature.Module{Name: "Fun_coinflip", Commands: []feature.Command{{Definition: &discordgo.ApplicationCommand{Name: "coinflip", Description: "โยนเหรียญหัวหรือก้อย"}, Execute: func(_ context.Context, _ *discordgo.Session, _ *discordgo.InteractionCreate) (string, error) {
+	return feature.Module{Name: "Fun_coinflip", Group: "fun", Commands: []feature.Command{{Definition: &discordgo.ApplicationCommand{Name: "coinflip", Description: "โยนเหรียญหัวหรือก้อย"}, Execute: func(_ context.Context, _ *discordgo.Session, _ *discordgo.InteractionCreate) (string, error) {
 		v, err := u.Random(2)
 		if err != nil {
 			return "", err

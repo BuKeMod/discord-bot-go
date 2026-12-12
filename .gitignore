@@ -7,3 +7,7 @@ bin/
 *.db-shm
 *.db-wal
 .DS_Store
+
+*.pre-migration-*.bak
+backups/
+.codegraph/

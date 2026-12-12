@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="455" viewBox="0 0 880 455" role="img" aria-labelledby="title">
+<title id="title">ตัวอย่างข้อมูลจากการทดสอบ /setup</title>
+<rect width="880" height="455" rx="16" fill="#181b22"/>
+<g font-family="Leelawadee UI, Noto Sans Thai, Tahoma, sans-serif" fill="#f4f6ff">
+<text x="32" y="43" font-size="20" font-weight="bold">/setup</text>
+<text x="848" y="42" font-size="15" fill="#adb9d6" text-anchor="end">ตัวอย่างจากเซิร์ฟเวอร์จำลอง</text>
+<rect x="28" y="66" width="824" height="290" rx="8" fill="#252934"/>
+<path stroke="#8996ff" stroke-width="5" d="M30 71v280"/>
+<text x="53" y="102" font-size="21" font-weight="bold">⚙️ ตั้งค่าบอทในเซิร์ฟเวอร์นี้</text>
+<text x="53" y="135" font-size="16" fill="#d3daec">Welcome · กลุ่มเปิด · #welcome-channel</text>
+<text x="53" y="158" font-size="16" fill="#d3daec">Logs · กลุ่มเปิด · #logs-channel</text>
+<text x="53" y="181" font-size="16" fill="#d3daec">Ticket · กลุ่มเปิด · #ticket-channel</text>
+<text x="53" y="204" font-size="16" fill="#d3daec">Roles · กลุ่มปิด · เปิดใน config</text>
+<text x="53" y="237" font-size="16" fill="#d3daec">ต้อนรับสมาชิก · เปิดใน config</text>
+<text x="53" y="260" font-size="16" fill="#d3daec">Member logs · ปิดใน config · ตั้ง MEMBER_LOGS_ENABLED=true</text>
+<text x="53" y="283" font-size="16" fill="#d3daec">Message logs · เปิดใน config</text>
+<text x="53" y="306" font-size="16" fill="#d3daec">ประวัติ Ticket · เปิดใน config</text>
+<text x="53" y="337" font-size="16" fill="#ffce81">⚠️ ในห้องนี้บอทยังขาด Embed Links, Manage Channels, Manage Roles</text>
+<rect x="28" y="373" width="197" height="51" rx="8" fill="#303544"/>
+<text x="43" y="405" font-size="16">เลือกห้อง Welcome</text><path d="M196 396l6 6 6-6" fill="none" stroke="#a9b4cc" stroke-width="2"/>
+<rect x="237" y="373" width="197" height="51" rx="8" fill="#303544"/>
+<text x="252" y="405" font-size="16">เลือกห้อง Logs</text><path d="M405 396l6 6 6-6" fill="none" stroke="#a9b4cc" stroke-width="2"/>
+<rect x="446" y="373" width="197" height="51" rx="8" fill="#303544"/>
+<text x="461" y="405" font-size="16">เลือกห้อง Ticket</text><path d="M614 396l6 6 6-6" fill="none" stroke="#a9b4cc" stroke-width="2"/>
+<rect x="655" y="373" width="197" height="51" rx="8" fill="#515cce"/>
+<text x="670" y="405" font-size="16">รีเฟรชสถานะ</text>
+</g></svg>

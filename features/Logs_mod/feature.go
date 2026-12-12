@@ -26,14 +26,18 @@ func New(d feature.Dependencies) feature.Module {
 		timeouts:     make(map[string]timeoutState),
 	}
 
-	return feature.Module{
-		Name:           "Logs_mod",
-		Intents:        discordgo.IntentsGuildBans | discordgo.IntentsGuildMembers,
+	featureModule := feature.Module{
+		Name: "Logs_mod", Group: "logs",
+		Intents:        discordgo.IntentsGuildBans,
 		GuildBanAdd:    m.onBanAdd,
 		GuildBanRemove: m.onBanRemove,
-		MemberRemove:   m.onMemberRemove,
-		MemberUpdate:   m.onMemberUpdate,
 	}
+	if d.Config.MemberLogsEnabled {
+		featureModule.Intents |= discordgo.IntentsGuildMembers
+		featureModule.MemberRemove = m.onMemberRemove
+		featureModule.MemberUpdate = m.onMemberUpdate
+	}
+	return featureModule
 }
 
 func (m *module) onBanAdd(s *discordgo.Session, e *discordgo.GuildBanAdd) {
