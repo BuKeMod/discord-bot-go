@@ -13,7 +13,7 @@ for script in install update; do
     -e 's|/var/lib/discord-bot|$DEPLOY_TEST_ROOT/var/lib/discord-bot|g' \
     -e 's|/etc/discord-bot.env|$DEPLOY_TEST_ROOT/etc/discord-bot.env|g' \
     -e 's|/etc/systemd/system|$DEPLOY_TEST_ROOT/etc/systemd/system|g' \
-    -e 's|/tmp/discord-bot-update.lock|"$DEPLOY_TEST_ROOT/lock"|g' \
+    -e 's|/run/discord-bot-update.lock|"$DEPLOY_TEST_ROOT/lock"|g' \
     "scripts/$script.sh" > "$sandbox/scripts/$script.sh"
 done
 cat > "$sandbox/mock/sudo" <<'MOCK'

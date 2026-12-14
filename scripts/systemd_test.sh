@@ -54,11 +54,14 @@ with sqlite3.connect("file:/var/lib/discord-bot/bot.db?mode=ro", uri=True) as db
 PY
 sudo systemctl is-active --quiet discord-bot
 printf '\n# second build\n' >> "$bot"
+[[ $(stat -c '%u:%a' /run/discord-bot-update.lock) == 0:644 ]]
 (
   flock -n 9
   if bash scripts/update.sh --binary "$bot" >lock.log 2>&1; then exit 1; fi
   grep -q 'Another install or update' lock.log
-) 9>>/tmp/discord-bot-update.lock
+  if sudo bash /opt/discord-bot/scripts/update.sh --rollback --yes >root-lock.log 2>&1; then exit 1; fi
+  grep -q 'Another install or update' root-lock.log
+) 9</run/discord-bot-update.lock
 bash scripts/update.sh --binary "$bot"
 sudo cmp "$bot" /opt/discord-bot/discord-bot
 cp "$bot" previous

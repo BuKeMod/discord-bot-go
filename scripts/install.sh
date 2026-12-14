@@ -6,7 +6,11 @@ case "$(uname -m)" in x86_64) target_arch=amd64;; aarch64) target_arch=arm64;; *
 binary="bin/discord-bot-linux-$target_arch"
 [[ -f "$binary" ]] || { echo 'Build a Linux binary first.' >&2; exit 1; }
 sudo -v
-exec 9>>/tmp/discord-bot-update.lock
+# Keep the same root-owned inode for both user installs and sudo rollbacks.
+# Linux flock only needs a read descriptor on this local filesystem.
+sudo touch /run/discord-bot-update.lock
+sudo chmod 0644 /run/discord-bot-update.lock
+exec 9</run/discord-bot-update.lock
 flock -n 9 || { echo 'Another install or update is running.' >&2; exit 1; }
 if sudo test -f /etc/systemd/system/discord-bot.service; then
  echo 'Service already installed. Use ./scripts/update.sh with a binary path.' >&2; exit 1
