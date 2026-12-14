@@ -26,20 +26,27 @@ PY
 # Use the packaged installer and unit unchanged. Stand in for Discord login and READY.
 cat > "$bot" <<'PY'
 #!/usr/bin/python3
-import os, signal, socket, sys
+import os, signal, socket, sqlite3, sys
 if sys.argv[1:2] == ["backup"]:
     os.execv("./real-bot", ["real-bot", *sys.argv[1:]])
 if sys.argv[1:2] == ["-check"]:
     sys.exit(0 if sys.argv[2] == "-env-file" and os.path.isfile(sys.argv[3]) else 1)
 if sys.argv[1:2] == ["-register"]:
     sys.exit(0 if os.environ["DISCORD_TOKEN"] == "fixture" else 1)
-if os.getenv("FAIL_START"):
-    sys.exit(1)
+if sys.argv[1:2] == ["-health"]:
+    with sqlite3.connect(os.environ.get("DB_PATH", "/var/lib/discord-bot/bot.db")) as db:
+        sys.exit(0 if db.execute("SELECT value FROM marker").fetchone() == ("pre-install",) else 1)
+if os.getenv("FAIL_HEALTH"):
+    with sqlite3.connect(os.environ["DB_PATH"]) as db:
+        db.execute("UPDATE marker SET value='broken upgrade'")
 with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
     s.sendto(b"READY=1", os.environ["NOTIFY_SOCKET"])
 signal.pause()
 PY
+cp deploy/discord-bot.service candidate-unit
+sed -i -e 's/ -serve-health$//' -e '/^ExecStartPost=/d' deploy/discord-bot.service
 bash scripts/install.sh
+cp candidate-unit deploy/discord-bot.service
 sudo -u discord-bot /usr/bin/python3 - <<'PY'
 import sqlite3
 with sqlite3.connect("file:/var/lib/discord-bot/bot.db?mode=ro", uri=True) as db:
@@ -59,13 +66,19 @@ cp deploy/discord-bot.service previous-unit
 printf '\n# broken build\n' >> "$bot"
 printf '\n# changed unit\n' >> deploy/discord-bot.service
 cp .env broken.env
-echo 'FAIL_START=1' >> broken.env
+echo 'FAIL_HEALTH=1' >> broken.env
 if bash scripts/update.sh --binary "$bot" --config broken.env > rollback.log 2>&1; then exit 1; fi
 cat rollback.log
 grep -q 'Restoring the prior binary' rollback.log
 sudo cmp previous /opt/discord-bot/discord-bot
 sudo cmp .env /etc/discord-bot.env
 sudo cmp previous-unit /etc/systemd/system/discord-bot.service
+sudo /opt/discord-bot/discord-bot -health
 sudo systemctl is-active --quiet discord-bot
+sudo bash /opt/discord-bot/scripts/update.sh --rollback --yes
+sudo cmp .env /etc/discord-bot.env
+sudo /opt/discord-bot/discord-bot -health
+sudo systemctl is-active --quiet discord-bot
+if sudo grep -q -- '-serve-health' /etc/systemd/system/discord-bot.service; then exit 1; fi
 sudo systemctl disable --now discord-bot
 echo 'systemd install, lock, upgrade and rollback passed'

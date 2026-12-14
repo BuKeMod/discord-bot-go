@@ -71,27 +71,16 @@ func prompt(ctx context.Context, secret bool) (string, error) {
 
 func setup(ctx context.Context, read func(context.Context, bool) (string, error)) (config.Config, func() error, error) {
 	if os.Getenv("DISCORD_TOKEN") != "" || os.Getenv("DISCORD_GUILD_ID") != "" || os.Getenv("MULTI_GUILD") != "" {
-		return config.Config{}, nil, errors.New("พบค่าจาก environment ให้แก้ DISCORD_TOKEN และ DISCORD_GUILD_ID ที่นั่น หรือล้างค่าก่อนใช้ -setup")
+		return config.Config{}, nil, errors.New("พบค่าจาก environment ให้แก้ DISCORD_TOKEN และค่าขอบเขตเซิร์ฟเวอร์ที่นั่น หรือล้างค่าก่อนใช้ -setup")
 	}
-	fmt.Println("ตั้งค่าบอทสำหรับเซิร์ฟเวอร์เดียว กด Enter เว้นว่างเพื่อยกเลิก")
+	fmt.Println("ตั้งค่า Bot Token กด Enter เว้นว่างเพื่อยกเลิก (ขอบเขตเซิร์ฟเวอร์เดิมจะคงเดิม)")
 	fmt.Println("เปิด https://discord.com/developers/applications เลือก Bot แล้วเชิญบอทด้วย bot และ applications.commands")
 	fmt.Print("Bot Token (ซ่อนขณะพิมพ์) > ")
 	token, err := read(ctx, true)
 	if err != nil {
 		return config.Config{}, nil, err
 	}
-	fmt.Println("เปิด Developer Mode ใน Discord แล้วคลิกขวาชื่อเซิร์ฟเวอร์ เลือก Copy Server ID")
-	for {
-		fmt.Print("Server ID > ")
-		id, err := read(ctx, false)
-		if err != nil {
-			return config.Config{}, nil, err
-		}
-		if config.Snowflake(id) {
-			return config.PrepareSetup(token, id)
-		}
-		fmt.Println("Server ID ต้องเป็นตัวเลข 17–20 หลัก ลองอีกครั้ง")
-	}
+	return config.PrepareTokenSetup(token)
 }
 
 func discordError(err error, action string) error {

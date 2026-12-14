@@ -72,7 +72,7 @@ type module struct {
 }
 
 func New(d feature.Dependencies) feature.Module {
-	if !d.Config.MessageLogsEnabled {
+	if !d.Config.MessageLogsEnabled && !d.Config.TicketTranscriptsEnabled {
 		return feature.Module{Name: "Logs_message", Group: "logs"}
 	}
 	m := &module{
@@ -91,6 +91,14 @@ func New(d feature.Dependencies) feature.Module {
 
 func (m *module) onMessageCreate(s *discordgo.Session, e *discordgo.MessageCreate) {
 	if e == nil || e.Message == nil || e.Author == nil || e.Author.Bot {
+		return
+	}
+	if m.Store == nil || e.GuildID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if !m.Store.IsModuleEnabled(ctx, e.GuildID, "logs") || !m.Store.IsModuleEnabled(ctx, e.GuildID, "message_logs") {
 		return
 	}
 
@@ -128,7 +136,7 @@ func (m *module) onMessageUpdate(s *discordgo.Session, e *discordgo.MessageUpdat
 	}
 
 	cached, found := m.cache.Get(e.ID)
-	if !found {
+	if !found || cached.guildID != e.GuildID {
 		return
 	}
 
@@ -148,7 +156,7 @@ func (m *module) onMessageUpdate(s *discordgo.Session, e *discordgo.MessageUpdat
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if !m.Store.IsModuleEnabled(ctx, guildID, "logs") {
+	if !m.Store.IsModuleEnabled(ctx, guildID, "logs") || !m.Store.IsModuleEnabled(ctx, guildID, "message_logs") {
 		return
 	}
 
@@ -206,7 +214,7 @@ func (m *module) onMessageDelete(s *discordgo.Session, e *discordgo.MessageDelet
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if !m.Store.IsModuleEnabled(ctx, guildID, "logs") {
+	if !m.Store.IsModuleEnabled(ctx, guildID, "logs") || !m.Store.IsModuleEnabled(ctx, guildID, "message_logs") {
 		return
 	}
 
@@ -216,6 +224,9 @@ func (m *module) onMessageDelete(s *discordgo.Session, e *discordgo.MessageDelet
 	}
 
 	cached, found := m.cache.Get(e.ID)
+	if found && cached.guildID != guildID {
+		return
+	}
 	now := time.Now()
 
 	var embed *discordgo.MessageEmbed

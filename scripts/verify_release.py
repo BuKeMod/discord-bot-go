@@ -1,5 +1,6 @@
 """Verify archive contents and run the native package offline. Python 3.9+."""
 import hashlib
+import json
 import platform
 import re
 import sqlite3
@@ -42,7 +43,9 @@ def unpack(path, dest, expected):
             for f in archive.infolist():
                 mode = f.external_attr >> 16
                 require(stat.S_ISREG(mode), f"not regular {f.filename}")
-                (dest / f.filename).write_bytes(archive.read(f))
+                target = dest / f.filename
+                target.parent.mkdir(exist_ok=True)
+                target.write_bytes(archive.read(f))
     else:
         with tarfile.open(path, "r:gz") as archive:
             require(archive.getnames() == expected, f"unexpected contents in {path}")
@@ -53,6 +56,24 @@ def unpack(path, dest, expected):
                 target.parent.mkdir(exist_ok=True)
                 target.write_bytes(archive.extractfile(f).read())
                 target.chmod(mode)
+
+
+def check_guides(root, standalone):
+    for guide in [root / "README.md", *(root / "docs").glob("*.md")]:
+        text = guide.read_text(encoding="utf8")
+        if guide.name in ("README.md", "installation.md"):
+            require(standalone in text, f"{guide.name} missing {standalone}")
+        for link in re.findall(r"\]\(([^)]+)\)", text):
+            if link.startswith("https://"):
+                continue
+            name, _, anchor = link.partition("#")
+            target = (guide.parent / name).resolve() if name else guide
+            require(target.is_relative_to(root.resolve()) and target.is_file(),
+                    f"missing offline link in {guide.name}: {link}")
+            if anchor:
+                headings = re.findall(r"^#+ (.+)$", target.read_text(encoding="utf8"), re.M)
+                require(anchor in [h.lower().replace(" ", "-") for h in headings],
+                        f"missing heading in {guide.name}: {link}")
 
 
 def check_maintenance(exe, root):
@@ -81,7 +102,7 @@ def verify(folder):
     version = folder.name
     require(re.fullmatch(r"dev|v[0-9]+\.[0-9]+\.[0-9]+", version), "invalid version")
     sums = (folder / "SHA256SUMS").read_text().splitlines()
-    require(len(sums) == 6, "expected six checksums")
+    require(len(sums) == 12, "expected checksums for six archives and six binaries")
     expected_files = {"SHA256SUMS"}
     cpu = platform.machine().lower()
     native_arch = {"amd64": "amd64", "x86_64": "amd64", "arm64": "arm64",
@@ -97,28 +118,42 @@ def verify(folder):
             binary = f"discord-bot-{system}-{arch}"
             if system == "windows":
                 binary += ".exe"
-            allowed = ["README.md", "setup-preview.svg", "LICENSE", ".env.example"]
+            raw = folder / binary
+            expected_files.add(binary)
+            raw_digest = hashlib.sha256(raw.read_bytes()).hexdigest()
+            require(f"{raw_digest}  {binary}" in sums, f"checksum mismatch {binary}")
+            allowed = ["README.md", "setup-preview.svg", "LICENSE", ".env.example",
+                       "docs/installation.md", "docs/usage.md", "docs/maintenance.md", "docs/development.md"]
             if system == "linux":
                 binary = "bin/" + binary
-                allowed += ["scripts/install.sh", "scripts/update.sh", "deploy/discord-bot.service"]
+                allowed += ["scripts/install.sh", "scripts/update.sh", "scripts/get.sh", "deploy/discord-bot.service"]
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 unpack(path, root, [binary, *allowed])
                 for name in allowed:
                     require((root / name).read_bytes() == Path(name).read_bytes().replace(b"\r\n", b"\n"),
                             f"unexpected content {name}")
+                check_guides(root, raw.name)
                 example = (root / ".env.example").read_text(encoding="utf8")
-                for key in ["DISCORD_TOKEN", "DISCORD_GUILD_ID"]:
-                    require([x for x in example.splitlines() if key in x] == [key + "="],
-                            f"nonempty or missing {key}")
+                active = [x.strip() for x in example.splitlines() if x.strip() and not x.lstrip().startswith("#")]
+                require(active == ["DISCORD_TOKEN="], "expected a token-only example without credentials")
                 exe = root / binary
+                require(hashlib.sha256(exe.read_bytes()).hexdigest() == raw_digest,
+                        f"archive and standalone binary differ for {binary}")
                 check_binary(exe.read_bytes(), system, arch)
                 native = system == platform.system().lower() and arch == native_arch
                 if native:
                     result = subprocess.check_output([exe, "-version"], cwd=root, timeout=15)
                     require(result.startswith(f"discord-bot {version} ({system}/{arch},".encode()), "wrong version")
-                    (root / "fixture.env").write_text("DISCORD_TOKEN=fixture\nDISCORD_GUILD_ID=123456789012345678\n")
-                    subprocess.run([exe, "-check", "-env-file", "fixture.env"], cwd=root, check=True, timeout=15)
+                    (root / "fixture.env").write_text("DISCORD_TOKEN=fixture\n")
+                    output = subprocess.check_output([exe, "-check", "-env-file", "fixture.env"],
+                                                     cwd=root, timeout=15)
+                    records = [json.loads(line) for line in output.splitlines() if line.startswith(b"{")]
+                    commands = {cmd for record in records for cmd in record.get("commands", [])}
+                    guide = (root / "docs/usage.md").read_text(encoding="utf8")
+                    documented = set(re.findall(r"`/([a-z_]+)(?=[` ])", guide))
+                    require({"ping", "setup", "repair", "ticket"} <= documented <= commands,
+                            f"check command names in usage.md: {documented - commands}")
                     check_maintenance(exe, root)
                 print(filename, "native OK" if native else "archive OK")
     require({p.name for p in folder.iterdir()} == expected_files, "unexpected release files")

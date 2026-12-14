@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -30,16 +31,19 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: go run ./cmd/featuregen -check
-      - run: go test ./...
+      - name: Run regression tests including Ticket, Party and Voice Activity
+        run: go test -count=1 ./...
       - run: go vet ./...
       - run: go test -race ./...
       - run: bash scripts/deploy_test.sh
+      - run: bash scripts/get_test.sh
       - name: Package and test all six archives
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           go run ./cmd/botdev release -version "$VERSION"
           python3 scripts/verify_release.py "bin/releases/$VERSION"
+          python3 scripts/verify_upgrade.py "bin/releases/$VERSION/discord-bot-linux-amd64"
           (cd "bin/releases/$VERSION" && sha256sum --check SHA256SUMS)
       - name: Exercise systemd on disposable Ubuntu VM
         env:
@@ -71,10 +75,18 @@ jobs:
         run: |
           (cd packages && sha256sum --check SHA256SUMS)
           cat > notes.md <<'NOTES'
-          เลือก ZIP สำหรับ Windows หรือ tar.gz สำหรับ Linux และ macOS ตรวจ SHA-256 ก่อนแตกไฟล์
-          อัปเกรดโดยหยุดบอท สำรอง .env และ SQLite แล้วเปลี่ยนเฉพาะ binary
-          สำหรับ Ubuntu ที่ใช้ systemd ให้แตกไฟล์ในโฟลเดอร์ใหม่และทำตามหัวข้ออัปเดตใน README
-          ตรวจด้วย -version และ -check แล้วลอง /ping หลังเปิดบอท
+          เลือกไฟล์เดี่ยวให้ตรงกับระบบและ CPU หรือใช้ ZIP / tar.gz เพื่ออ่านคู่มือออฟไลน์
+          เปิดโปรแกรม กรอก Bot Token แล้วลอง `/ping` และ `/setup` ใช้ `/repair` เมื่อห้องหรือยศเดิมถูกลบ
+
+          ### อัปเกรดจาก v1.0.0
+          - หยุดบอท เก็บโปรแกรมเดิมและสำรอง .env กับฐาน SQLite รวมถึงไฟล์ WAL ก่อนเสมอ
+          - เปิดรุ่นใหม่จากโฟลเดอร์เดิม เลือกชุดข้อมูลเดิม ตรวจ `-check` และทดสอบปุ่ม Ticket เดิม
+          - บน Ubuntu service ให้แตกแพ็กเกจใหม่แล้วรัน `bash scripts/update.sh --binary bin/discord-bot-linux-amd64` เปลี่ยนเป็น arm64 ตามเครื่อง ตรวจด้วย `sudo discord-bot -health`
+
+          ### ย้อนรุ่น
+          - หากเปลี่ยนไฟล์เอง ให้หยุดบอท เก็บข้อมูลล่าสุดแยกไว้ แล้วคืนโปรแกรม .env และฐานจากชุดสำรองเดียวกัน
+          - หากใช้ตัวอัปเดตที่เก็บ snapshot แล้ว ให้ใช้ `rollback --yes` หรือ `sudo discord-bot rollback --yes` สำหรับ service ข้อมูลใหม่หลังเวลาสำรองจะถูกแทนที่
+          - ดูรายละเอียดใน docs/maintenance.md ในแพ็กเกจ
           NOTES
           gh release create "$VERSION" packages/* --repo "$GITHUB_REPOSITORY" \
             --verify-tag --draft --title "Discord Bot $VERSION" --generate-notes --notes-file notes.md

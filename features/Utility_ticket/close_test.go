@@ -231,3 +231,41 @@ func TestLegacyCheckpointCannotAuthorizeDeletion(t *testing.T) {
 		t.Fatalf("manual archive: %v", err)
 	}
 }
+
+func TestNoArchiveRequiresOptInAndFreshConfirmation(t *testing.T) {
+	d := &ticketDiscord{failRead: true}
+	h, s, _ := ticketFixture(t, d)
+	h.Config.TicketTranscriptsEnabled = false
+	ctx := t.Context()
+	i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{GuildID: "g", ChannelID: "c", Member: &discordgo.Member{User: &discordgo.User{ID: "owner"}}, Type: discordgo.InteractionMessageComponent}}
+	if h.deleteWithoutArchive(ctx, s, i) == nil {
+		t.Fatal("missing intent authorized deletion")
+	}
+	if err := h.Store.SetTicketPolicy(ctx, "g", false); err != nil {
+		t.Fatal(err)
+	}
+	if msg, err := h.startTicketClose(ctx, s, i, "old confirmation"); err != nil || !strings.Contains(msg, "นโยบาย") {
+		t.Fatal(msg, err)
+	}
+	if err := h.Store.SetTicketPolicy(ctx, "g", true); err != nil {
+		t.Fatal(err)
+	}
+	if h.deleteWithoutArchive(ctx, s, i) == nil {
+		t.Fatal("stale confirmation accepted")
+	}
+	if err := h.Store.SetTicketPolicy(ctx, "g", false); err != nil {
+		t.Fatal(err)
+	}
+	i.Member.User.ID = "stranger"
+	if h.deleteWithoutArchive(ctx, s, i) == nil {
+		t.Fatal("stranger deleted ticket")
+	}
+	i.Member.User.ID = "owner"
+	if err := h.deleteWithoutArchive(ctx, s, i); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := h.Store.GetTicket(ctx, "c")
+	if err != nil || ticket.Status != "closed" || d.deletes.Load() != 1 || d.sends.Load() != 0 {
+		t.Fatal(ticket, err)
+	}
+}

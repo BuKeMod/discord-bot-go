@@ -14,16 +14,21 @@ type timeoutState struct {
 	until *time.Time
 }
 
+type memberKey struct {
+	guildID string
+	userID  string
+}
+
 type module struct {
 	feature.Dependencies
 	mu       sync.Mutex
-	timeouts map[string]timeoutState // userID -> state
+	timeouts map[memberKey]timeoutState
 }
 
 func New(d feature.Dependencies) feature.Module {
 	m := &module{
 		Dependencies: d,
-		timeouts:     make(map[string]timeoutState),
+		timeouts:     make(map[memberKey]timeoutState),
 	}
 
 	featureModule := feature.Module{
@@ -32,7 +37,7 @@ func New(d feature.Dependencies) feature.Module {
 		GuildBanAdd:    m.onBanAdd,
 		GuildBanRemove: m.onBanRemove,
 	}
-	if d.Config.MemberLogsEnabled {
+	if d.Config.MemberLogsEnabled || d.Config.WelcomeEnabled {
 		featureModule.Intents |= discordgo.IntentsGuildMembers
 		featureModule.MemberRemove = m.onMemberRemove
 		featureModule.MemberUpdate = m.onMemberUpdate
@@ -131,7 +136,7 @@ func (m *module) onMemberRemove(s *discordgo.Session, e *discordgo.GuildMemberRe
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if !m.Store.IsModuleEnabled(ctx, guildID, "logs") {
+	if !m.Store.IsModuleEnabled(ctx, guildID, "logs") || !m.Store.IsModuleEnabled(ctx, guildID, "member_logs") {
 		return
 	}
 
@@ -172,13 +177,14 @@ func (m *module) onMemberUpdate(s *discordgo.Session, e *discordgo.GuildMemberUp
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if !m.Store.IsModuleEnabled(ctx, guildID, "logs") {
+	if !m.Store.IsModuleEnabled(ctx, guildID, "logs") || !m.Store.IsModuleEnabled(ctx, guildID, "member_logs") {
 		return
 	}
 
+	key := memberKey{guildID: guildID, userID: e.User.ID}
 	m.mu.Lock()
-	old, hadOld := m.timeouts[e.User.ID]
-	m.timeouts[e.User.ID] = timeoutState{until: e.CommunicationDisabledUntil}
+	old, hadOld := m.timeouts[key]
+	m.timeouts[key] = timeoutState{until: e.CommunicationDisabledUntil}
 	m.mu.Unlock()
 
 	now := time.Now()

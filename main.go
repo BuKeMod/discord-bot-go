@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -37,8 +38,7 @@ func (g *gate) run(fn func()) {
 	}
 	g.wg.Add(1)
 	g.mu.Unlock()
-	defer g.wg.Done()
-	fn()
+	go func() { defer g.wg.Done(); fn() }()
 }
 func (g *gate) stop() { g.mu.Lock(); g.closing = true; g.mu.Unlock(); g.wg.Wait() }
 
@@ -56,11 +56,14 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	}
 	flags := flag.NewFlagSet("discord-bot", flag.ContinueOnError)
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), "discord-bot [options]\ndiscord-bot backup -db PATH -out PATH\ndiscord-bot restore -from PATH -out PATH")
+		fmt.Fprintln(flags.Output(), "discord-bot [--data-dir PATH] [options]\ndiscord-bot update [BINARY SHA256SUMS]\ndiscord-bot rollback --yes\ndiscord-bot backup -db PATH -out PATH\ndiscord-bot restore -from PATH -out PATH")
 		flags.PrintDefaults()
 	}
 	wizard := flags.Bool("setup", false, "Verify and save credentials in .env, then exit")
 	doctor := flags.Bool("doctor", false, "Check local settings, SQLite path and Discord access")
+	probeDB := flags.String("probe-db", "", "Test a disposable database copy with -doctor")
+	health := flags.Bool("health", false, "Check readiness of the running local bot")
+	serveReadiness := flags.Bool("serve-health", false, "Serve readiness on 127.0.0.1:8765")
 	version := flags.Bool("version", false, "Show build version and platform")
 	preview := flags.Bool("plan", false, "Preview Discord command changes without writing")
 	prune := flags.Bool("prune", false, "Delete obsolete slash commands in the target scope during sync")
@@ -82,6 +85,9 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	if flags.NArg() != 0 {
 		return errors.New("ใช้ -help เพื่อดูตัวเลือก")
 	}
+	if *health {
+		return checkHealth(ctx)
+	}
 	if *version {
 		printVersion()
 		return nil
@@ -102,6 +108,9 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	if *check && *doctor {
 		return errors.New("เลือก -check สำหรับออฟไลน์ หรือ -doctor สำหรับตรวจ Discord ด้วย")
 	}
+	if *probeDB != "" && ((!*doctor && !*check) || *envFile == "") {
+		return errors.New("-probe-db requires -check or -doctor and -env-file")
+	}
 	var save func() error
 	var c config.Config
 	var err error
@@ -114,6 +123,9 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 		}
 	} else {
 		c, err = config.LoadFile(*envFile)
+	}
+	for _, name := range c.Warnings {
+		slog.Warn("ไม่รู้จักชื่อ ENV ตรวจการสะกด", "name", name)
 	}
 	if err != nil {
 		return err
@@ -128,6 +140,9 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 		}
 	}
 	if *check || *doctor {
+		if *probeDB != "" {
+			c.DBPath = *probeDB
+		}
 		registry, err := features.New(feature.Dependencies{Config: c})
 		if err != nil {
 			return err
@@ -142,16 +157,30 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 			names = append(names, command.Name)
 		}
 		if *doctor {
+			if *probeDB == "" {
+				if err := doctorDatabase(c.DBPath); err != nil {
+					return err
+				}
+			}
 			if err := checkDatabase(c.DBPath); err != nil {
 				return fmt.Errorf("เขียน SQLite ไม่ได้ ตรวจ DB_PATH และสิทธิ์โฟลเดอร์: %w", err)
 			}
 		}
 		showIntents(intents)
+		slog.Info("ค่าจาก ENV ใช้เริ่มต้นเท่านั้น บอทตรวจสิทธิ์ Intent จาก Discord เมื่อเปิดระบบ")
 		slog.Info("local configuration is valid",
 			"scope", scope, "guild", c.GuildID, "db_path", c.DBPath, "commands", names,
 			"requires_server_members_intent", intents&discordgo.IntentsGuildMembers != 0,
 			"requires_message_content_intent", intents&discordgo.IntentsMessageContent != 0)
 		if *check {
+			if *probeDB != "" {
+				db, err := storage.Open(*probeDB)
+				if err != nil {
+					return err
+				}
+				defer db.Close()
+				return readiness(ctx, db.SQL(), func() bool { return true })
+			}
 			return nil
 		}
 	}
@@ -190,6 +219,7 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 				return fmt.Errorf("บันทึก .env ไม่ได้ ตรวจสิทธิ์โฟลเดอร์: %w", err)
 			}
 			slog.Info("บันทึก .env แล้ว เก็บไฟล์นี้ไว้เป็นส่วนตัว")
+			fmt.Printf("เชิญบอทเข้า Discord https://discord.com/oauth2/authorize?client_id=%s&scope=bot%%20applications.commands\n", me.ID)
 			if !*wizard {
 				c, err = config.Load()
 				if err != nil {
@@ -199,7 +229,26 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 		}
 	}
 	slog.Info("authenticated as", "bot_username", me.Username, "bot_id", me.ID)
-	if *wizard || *doctor {
+	if *doctor {
+		c = runtimeConfig(ctx, s, c)
+		if *probeDB != "" {
+			db, err := storage.Open(*probeDB)
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			if err := readiness(ctx, db.SQL(), func() bool { return true }); err != nil {
+				return err
+			}
+		}
+		registry, err := features.New(feature.Dependencies{Config: c, BotID: me.ID})
+		if err != nil {
+			return err
+		}
+		s.Identify.Intents = registry.Intents()
+		return doctorGateway(ctx, s)
+	}
+	if *wizard {
 		return nil
 	}
 	if *listCmds {
@@ -228,6 +277,8 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 		return err
 	}
 	defer store.Close()
+	configureGuilds(store, c)
+	c = runtimeConfig(ctx, s, c)
 	registry, err := features.New(feature.Dependencies{Config: c, Store: store, BotID: me.ID})
 	if err != nil {
 		return err
@@ -239,57 +290,58 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	s.Identify.Intents = registry.Intents()
 	h := &commands.Handler{Registry: registry, Config: c, Store: store}
 	var work gate
+	monitor := monitorGateway(s)
 	s.AddHandler(func(s *discordgo.Session, i *discordgo.InteractionCreate) { work.run(func() { h.Handle(s, i) }) })
 	s.AddHandler(func(s *discordgo.Session, e *discordgo.GuildMemberAdd) {
-		if e == nil || e.Member == nil || (!c.MultiGuild && e.GuildID != c.GuildID) {
+		if e == nil || e.Member == nil || !store.GuildAllowed(e.GuildID) {
 			return
 		}
 		work.run(func() { registry.MemberAdd(s, e) })
 	})
 	s.AddHandler(func(s *discordgo.Session, e *discordgo.GuildMemberRemove) {
-		if e == nil || e.Member == nil || (!c.MultiGuild && e.GuildID != c.GuildID) {
+		if e == nil || e.Member == nil || !store.GuildAllowed(e.GuildID) {
 			return
 		}
 		work.run(func() { registry.MemberRemove(s, e) })
 	})
 	s.AddHandler(func(s *discordgo.Session, e *discordgo.GuildMemberUpdate) {
-		if e == nil || e.Member == nil || (!c.MultiGuild && e.GuildID != c.GuildID) {
+		if e == nil || e.Member == nil || !store.GuildAllowed(e.GuildID) {
 			return
 		}
 		work.run(func() { registry.MemberUpdate(s, e) })
 	})
 	s.AddHandler(func(s *discordgo.Session, e *discordgo.VoiceStateUpdate) {
-		if e == nil || e.VoiceState == nil || (!c.MultiGuild && e.GuildID != c.GuildID) {
+		if e == nil || e.VoiceState == nil || !store.GuildAllowed(e.GuildID) {
 			return
 		}
 		work.run(func() { registry.VoiceStateUpdate(s, e) })
 	})
 	s.AddHandler(func(s *discordgo.Session, e *discordgo.MessageCreate) {
-		if e == nil || e.Message == nil || (!c.MultiGuild && e.GuildID != c.GuildID) {
+		if e == nil || e.Message == nil || !store.GuildAllowed(e.GuildID) {
 			return
 		}
 		work.run(func() { registry.MessageCreate(s, e) })
 	})
 	s.AddHandler(func(s *discordgo.Session, e *discordgo.MessageUpdate) {
-		if e == nil || e.Message == nil || (!c.MultiGuild && e.GuildID != c.GuildID) {
+		if e == nil || e.Message == nil || !store.GuildAllowed(e.GuildID) {
 			return
 		}
 		work.run(func() { registry.MessageUpdate(s, e) })
 	})
 	s.AddHandler(func(s *discordgo.Session, e *discordgo.MessageDelete) {
-		if e == nil || e.Message == nil || (!c.MultiGuild && e.GuildID != c.GuildID) {
+		if e == nil || e.Message == nil || !store.GuildAllowed(e.GuildID) {
 			return
 		}
 		work.run(func() { registry.MessageDelete(s, e) })
 	})
 	s.AddHandler(func(s *discordgo.Session, e *discordgo.GuildBanAdd) {
-		if e == nil || e.User == nil || (!c.MultiGuild && e.GuildID != c.GuildID) {
+		if e == nil || e.User == nil || !store.GuildAllowed(e.GuildID) {
 			return
 		}
 		work.run(func() { registry.GuildBanAdd(s, e) })
 	})
 	s.AddHandler(func(s *discordgo.Session, e *discordgo.GuildBanRemove) {
-		if e == nil || e.User == nil || (!c.MultiGuild && e.GuildID != c.GuildID) {
+		if e == nil || e.User == nil || !store.GuildAllowed(e.GuildID) {
 			return
 		}
 		work.run(func() { registry.GuildBanRemove(s, e) })
@@ -298,15 +350,18 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	s.AddHandler(func(s *discordgo.Session, r *discordgo.Ready) {
 		slog.Info("gateway ready", "bot_username", r.User.Username, "bot_id", r.User.ID)
 		if c.BotStatus != "" {
-			if err := s.UpdateListeningStatus(c.BotStatus); err != nil {
-				slog.Warn("failed to set bot listening status", "error", err)
-			}
+			work.run(func() {
+				if err := s.UpdateListeningStatus(c.BotStatus); err != nil {
+					slog.Warn("failed to set bot listening status", "error", err)
+				}
+			})
 		}
 	})
 	s.AddHandler(func(_ *discordgo.Session, _ *discordgo.Disconnect) {
 		slog.Warn("gateway disconnected; automatic reconnect enabled")
 	})
 	if err = s.Open(); err != nil {
+		work.stop()
 		showIntents(registry.Intents())
 		return fmt.Errorf("เปิด Discord Gateway ไม่ได้ ตรวจเครือข่ายและ Privileged Gateway Intents: %w", err)
 	}
@@ -314,7 +369,17 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 		err = registerCommands(registry)
 	}
 	if err == nil {
-		err = notifyReady()
+		if *serveReadiness {
+			var server *http.Server
+			server, err = serveHealth(store.SQL(), monitor)
+			if err == nil {
+				defer server.Close()
+				err = waitForHealth(ctx)
+			}
+		}
+		if err == nil {
+			err = notifyReady()
+		}
 	}
 	if err != nil {
 		work.stop()
@@ -324,7 +389,7 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	if tty {
 		fmt.Println("บอทพร้อมแล้ว ลอง /ping ใน Discord กด Ctrl+C เพื่อหยุด")
 	}
-	slog.Info("bot started", "multi_guild", c.MultiGuild, "guild", c.GuildID, "welcome_enabled", c.WelcomeEnabled)
+	slog.Info("bot started", "multi_guild", c.MultiGuild, "guild", c.GuildID, "members_intent", c.WelcomeEnabled)
 	<-ctx.Done()
 	slog.Info("shutting down")
 	work.stop()
@@ -352,7 +417,7 @@ func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Args[1:]); err != nil {
+	if err := launch(ctx, os.Args[1:]); err != nil {
 		slog.Error("bot stopped", "error", err)
 		if len(os.Args) == 1 && interactive() && ctx.Err() == nil {
 			fmt.Println("กด Enter เพื่อปิด")
@@ -360,4 +425,42 @@ func main() {
 		}
 		os.Exit(1)
 	}
+}
+
+// Apply owner limits before starting any feature, including recovery workers.
+func configureGuilds(store *storage.Store, c config.Config) {
+	allowed := c.AllowedGuilds
+	configure := store.ConfigureMultiGuilds
+	if !c.MultiGuild {
+		allowed = []string{c.GuildID}
+		configure = store.ConfigureGuilds
+	}
+	configure(allowed, c.DeniedModules, map[string]bool{
+		"welcome":            c.WelcomeEnabled,
+		"roles":              false, // v1.0.0 also required explicit guild opt-in.
+		"member_logs":        c.MemberLogsEnabled,
+		"message_logs":       c.MessageLogsEnabled,
+		"ticket_transcripts": c.TicketTranscriptsEnabled || c.MessageLogsEnabled,
+	})
+}
+
+// Discord application flags describe available gateway capabilities. They
+// never determine which guild opts into logging or archiving.
+func runtimeConfig(ctx context.Context, s *discordgo.Session, c config.Config) config.Config {
+	endpoint := discordgo.EndpointApplication("@me")
+	body, err := s.RequestWithBucketID(http.MethodGet, endpoint, nil, endpoint, discordgo.WithContext(ctx))
+	var app discordgo.Application
+	if err != nil || json.Unmarshal(body, &app) != nil {
+		slog.Warn("ตรวจ Discord Application ไม่ได้ ระงับฟีเจอร์ที่ต้องใช้ privileged intents ชั่วคราว ลองเปิดบอทใหม่")
+		app = discordgo.Application{}
+	}
+	// https://docs.discord.com/developers/resources/application#application-object-application-flags
+	const members = (1 << 14) | (1 << 15)
+	const content = (1 << 18) | (1 << 19)
+	c.WelcomeEnabled = app.Flags&members != 0
+	c.MemberLogsEnabled = c.WelcomeEnabled
+	c.TicketTranscriptsEnabled = app.Flags&content != 0
+	c.MessageLogsEnabled = c.TicketTranscriptsEnabled
+	slog.Info("Discord Gateway intents", "members", c.WelcomeEnabled, "message_content", c.MessageLogsEnabled)
+	return c
 }

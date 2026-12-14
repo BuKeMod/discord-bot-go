@@ -15,7 +15,7 @@ func openRepo(t *testing.T, path string) (*repository, *storage.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &repository{s.SQL()}
+	r := &repository{db: s.SQL()}
 	if err = r.migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -93,5 +93,32 @@ func TestQuotaAndDue(t *testing.T) {
 		if _, err := Due(v.m, v.at, now); err == nil {
 			t.Fatal("invalid reminder accepted", v)
 		}
+	}
+}
+func TestRestrictedReminderDoesNotBlockAnotherGuild(t *testing.T) {
+	r, s := openRepo(t, filepath.Join(t.TempDir(), "jobs.db"))
+	defer s.Close()
+	s.ConfigureGuilds([]string{"paused", "ok"}, nil, nil)
+	r.allowed = s.GroupAllowed
+	ctx := t.Context()
+	if err := s.SetModuleEnabled(ctx, "paused", "utility", false); err != nil {
+		t.Fatal(err)
+	}
+	for i, g := range []string{"denied", "paused", "ok"} {
+		if err := r.add(ctx, job{ID: g, Guild: g, User: "u", Message: "private", Due: int64(i + 1)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if j, err := r.claim(ctx, "", 10); err != nil || j == nil || j.Guild != "ok" {
+		t.Fatal(j, err)
+	}
+	if j, err := r.claim(ctx, "", 10); err != nil || j != nil {
+		t.Fatal(j, err)
+	}
+	if err := s.SetModuleEnabled(ctx, "paused", "utility", true); err != nil {
+		t.Fatal(err)
+	}
+	if j, err := r.claim(ctx, "", 10); err != nil || j == nil || j.Guild != "paused" || j.Attempts != 1 {
+		t.Fatal(j, err)
 	}
 }

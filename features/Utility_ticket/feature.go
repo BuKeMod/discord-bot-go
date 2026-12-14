@@ -22,7 +22,7 @@ type handler struct {
 func New(d feature.Dependencies) feature.Module {
 	h := &handler{Dependencies: d}
 	var intents discordgo.Intent
-	if d.Config.TicketTranscriptsEnabled {
+	if d.Config.TicketTranscriptsEnabled || d.Config.MessageLogsEnabled {
 		intents = discordgo.IntentsMessageContent
 	}
 	adminPerm := int64(discordgo.PermissionAdministrator)
@@ -113,7 +113,7 @@ func (h *handler) executeCommand(ctx context.Context, s *discordgo.Session, i *d
 		if supportRole == i.GuildID {
 			return "เลือกยศทีมงานที่จำกัดผู้เข้าถึงแทน @everyone เพื่อให้ห้อง Ticket เป็นส่วนตัว", nil
 		}
-		if err := h.Store.SetTicketConfig(ctx, i.GuildID, category, supportRole); err != nil {
+		if err := h.Store.UpdateTicketPanelConfig(ctx, i.GuildID, category, supportRole); err != nil {
 			return "", err
 		}
 
@@ -148,8 +148,12 @@ func (h *handler) executeCommand(ctx context.Context, s *discordgo.Session, i *d
 		}
 
 		result := fmt.Sprintf("ส่ง Ticket Panel ในห้อง <#%s> แล้ว", chID)
-		if !h.Config.TicketTranscriptsEnabled && !h.Config.MessageLogsEnabled {
-			result += "\n⚠️ ก่อนปิด Ticket ต้องเปิด Message Content Intent และตั้ง `TICKET_TRANSCRIPTS_ENABLED=true` แล้วเริ่มบอทใหม่ ตรวจห้องเก็บประวัติด้วย `/setup`"
+		if h.Store.IsModuleEnabled(ctx, i.GuildID, "ticket_no_archive") {
+			result += "\nเมื่อปิดห้อง ระบบจะไม่เก็บประวัติ"
+		} else if !h.Config.TicketTranscriptsEnabled && !h.Config.MessageLogsEnabled {
+			result += "\n⚠️ ก่อนปิด Ticket ต้องเปิด Message Content Intent แล้วเริ่มบอทใหม่ หรือเลือกปิดโดยไม่เก็บประวัติใน `/setup`"
+		} else if !h.Store.IsModuleEnabled(ctx, i.GuildID, "ticket_transcripts") {
+			result += "\n⚠️ เลือกนโยบายเก็บประวัติใน /setup ก่อนปิด Ticket"
 		}
 		return result, nil
 
@@ -178,14 +182,19 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 			ticketCreateFailure(s, i, denial)
 			return true, nil
 		}
-		// Show confirmation buttons
+		confirmID := "ticket_close_confirm"
+		description := "ระบบจะลบห้องเมื่อบันทึกประวัติสำเร็จ ยืนยันปิด Ticket นี้หรือไม่?"
+		if h.Store.IsModuleEnabled(ctx, i.GuildID, "ticket_no_archive") {
+			confirmID = "ticket_close_no_archive"
+			description = "ห้องนี้จะถูกลบถาวรโดยไม่บันทึกประวัติ ยืนยันลบห้องหรือไม่?"
+		}
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
 				Embeds: []*discordgo.MessageEmbed{
 					{
 						Title:       "🔒 ยืนยันการปิด Ticket",
-						Description: "คุณแน่ใจหรือไม่ว่าต้องการปิดและบันทึกประวัติ (Transcript) ของ Ticket นี้?\nห้องจะถูกลบหลังจากบันทึกประวัติเรียบร้อยแล้ว",
+						Description: description,
 						Color:       0xED4245,
 					},
 				},
@@ -196,7 +205,7 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 							discordgo.Button{
 								Label:    "ยืนยันปิด Ticket",
 								Style:    discordgo.DangerButton,
-								CustomID: "ticket_close_confirm",
+								CustomID: confirmID,
 								Emoji:    &discordgo.ComponentEmoji{Name: "🔒"},
 							},
 							discordgo.Button{
@@ -227,6 +236,16 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 		})
 		return true, nil
 
+	case "ticket_close_no_archive":
+		if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseDeferredMessageUpdate}); err != nil {
+			return true, err
+		}
+		if err := h.deleteWithoutArchive(ctx, s, i); err != nil {
+			msg := "ลบห้องไม่ได้ โปรดตรวจนโยบายใน /setup สิทธิ์ของบอท และกดปิด Ticket อีกครั้ง"
+			_, err = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Content: &msg, Components: &[]discordgo.MessageComponent{}, Embeds: &[]*discordgo.MessageEmbed{}})
+			return true, err
+		}
+		return true, nil
 	case "ticket_close_confirm":
 		message, err := h.startTicketClose(ctx, s, i, "ปิดโดยผู้ใช้")
 		if err != nil {

@@ -12,9 +12,6 @@ type handler struct{ feature.Dependencies }
 
 func New(d feature.Dependencies) feature.Module {
 	m := feature.Module{Name: "roles", Group: "roles"}
-	if !d.Config.RolesEnabled {
-		return m
-	}
 	h := &handler{d}
 	admin := int64(discordgo.PermissionAdministrator)
 	role := func() *discordgo.ApplicationCommandOption {

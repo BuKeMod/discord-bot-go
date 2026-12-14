@@ -67,9 +67,7 @@ func release(args []string) error {
 			if err != nil {
 				return err
 			}
-			if err = os.Remove(path); err != nil {
-				return err
-			}
+			fmt.Fprintf(&sums, "%x  %s\n", sha256.Sum256(data), binary)
 			ext := ".tar.gz"
 			if platform == "windows" {
 				ext = ".zip"
@@ -79,7 +77,7 @@ func release(args []string) error {
 			}
 			files := []entry{{binary, data, 0755}}
 			for _, f := range common {
-				if platform == "linux" || !strings.Contains(f.name, "/") {
+				if platform == "linux" || !strings.Contains(f.name, "/") || strings.HasPrefix(f.name, "docs/") {
 					files = append(files, f)
 				}
 			}
@@ -114,7 +112,9 @@ type entry struct {
 // Only these files may accompany a binary. Never recurse into a working tree.
 func releaseFiles() ([]entry, error) {
 	var files []entry
-	for _, name := range []string{"README.md", "setup-preview.svg", "LICENSE", ".env.example", "scripts/install.sh", "scripts/update.sh", "deploy/discord-bot.service"} {
+	for _, name := range []string{"README.md", "setup-preview.svg", "LICENSE", ".env.example",
+		"docs/installation.md", "docs/usage.md", "docs/maintenance.md", "docs/development.md",
+		"scripts/install.sh", "scripts/update.sh", "scripts/get.sh", "deploy/discord-bot.service"} {
 		info, err := os.Lstat(name)
 		if err != nil {
 			return nil, err

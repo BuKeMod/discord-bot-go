@@ -7,7 +7,10 @@ import (
 	"fmt"
 )
 
-type repository struct{ db *sql.DB }
+type repository struct {
+	db      *sql.DB
+	allowed func(string, string) bool
+}
 type job struct {
 	ID, Guild, User, Message, Status string
 	Due, Next, Lease                 int64
@@ -79,21 +82,38 @@ func (r *repository) claim(ctx context.Context, guild string, now int64) (*job, 
 	}
 	defer tx.Rollback()
 	var j job
-	var query string
-	var args []any
+	// Skip restricted guilds without consuming retries or starving other jobs.
+	query := `SELECT id,guild,user,message,due,next_attempt,attempts FROM utility_remind_jobs j
+ WHERE ((status='pending' AND next_attempt<=?) OR (status='processing' AND lease_until<=?))
+ AND NOT EXISTS (SELECT 1 FROM guild_modules WHERE guild=j.guild AND module='utility' AND enabled=0)`
+	args := []any{now, now}
 	if guild != "" {
-		query = `SELECT id,guild,user,message,due,next_attempt,attempts FROM utility_remind_jobs WHERE guild=? AND ((status='pending' AND next_attempt<=?) OR (status='processing' AND lease_until<=?)) ORDER BY due LIMIT 1`
-		args = []any{guild, now, now}
-	} else {
-		query = `SELECT id,guild,user,message,due,next_attempt,attempts FROM utility_remind_jobs WHERE ((status='pending' AND next_attempt<=?) OR (status='processing' AND lease_until<=?)) ORDER BY due LIMIT 1`
-		args = []any{now, now}
+		query += " AND guild=?"
+		args = append(args, guild)
 	}
-	err = tx.QueryRowContext(ctx, query, args...).Scan(&j.ID, &j.Guild, &j.User, &j.Message, &j.Due, &j.Next, &j.Attempts)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
+	rows, err := tx.QueryContext(ctx, query+" ORDER BY due", args...)
 	if err != nil {
 		return nil, err
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		if err := rows.Scan(&j.ID, &j.Guild, &j.User, &j.Message, &j.Due, &j.Next, &j.Attempts); err != nil {
+			return nil, err
+		}
+		if r.allowed == nil || r.allowed(j.Guild, "utility") {
+			found = true
+			break
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, nil
 	}
 	_, err = tx.ExecContext(ctx, "UPDATE utility_remind_jobs SET status='processing',lease_until=?,attempts=attempts+1 WHERE id=?", now+60, j.ID)
 	if err != nil {

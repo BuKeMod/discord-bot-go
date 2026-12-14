@@ -200,7 +200,7 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 	}
 
 	party, err := h.getRepo().getParty(ctx, partyID)
-	if err != nil || party == nil {
+	if err != nil || party == nil || party.GuildID != i.GuildID {
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{

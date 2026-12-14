@@ -24,7 +24,7 @@ func New(d feature.Dependencies) feature.Module {
 	}
 	worker := &service{guild: workerGuild}
 	if d.Store != nil {
-		worker.repo = &repository{db: d.Store.SQL()}
+		worker.repo = &repository{db: d.Store.SQL(), allowed: d.Store.GroupAllowed}
 	}
 	return feature.Module{Name: "Utility_remind", Group: "utility", Start: worker.start, Stop: worker.stop, Commands: []feature.Command{{Definition: &discordgo.ApplicationCommand{Name: "remind", Description: "เตือนตัวเองทาง DM พร้อมบันทึกข้าม restart", Options: []*discordgo.ApplicationCommandOption{
 		{Type: discordgo.ApplicationCommandOptionSubCommand, Name: "add", Description: "เพิ่มรายการเตือน", Options: []*discordgo.ApplicationCommandOption{u.TextOption("message", "ข้อความที่จะเตือน", true, 800), u.IntOption("minutes", "เตือนในอีกกี่นาที (1–525600)", 1, 525600), u.TextOption("at", "หรือเวลา เช่น 2026-10-01T20:00:00+07:00", false, 80)}},

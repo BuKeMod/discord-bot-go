@@ -19,8 +19,11 @@ func TestNewRegistersAdminSetupCommandAndComponentHandler(t *testing.T) {
 	if module.Name != "setup" || module.ComponentPrefix != componentPrefix || module.ComponentHandler == nil {
 		t.Fatalf("unexpected setup module: %#v", module)
 	}
-	if len(module.Commands) != 1 || module.Commands[0].Definition.Name != "setup" {
-		t.Fatalf("expected one /setup command, got %#v", module.Commands)
+	if len(module.Commands) != 2 || module.Commands[0].Definition.Name != "setup" || module.Commands[1].Definition.Name != "repair" {
+		t.Fatalf("expected /setup and /repair commands, got %#v", module.Commands)
+	}
+	if got := module.Commands[1].Definition.DefaultMemberPermissions; got == nil || *got != discordgo.PermissionAdministrator {
+		t.Fatal("/repair must require administrator")
 	}
 	if got := *module.Commands[0].Definition.DefaultMemberPermissions; got != int64(discordgo.PermissionAdministrator) {
 		t.Fatalf("default permissions = %d, want Administrator", got)
@@ -61,8 +64,8 @@ func TestSetupPanelShowsGuildSettingsAndSelectionControls(t *testing.T) {
 			t.Errorf("panel is missing %q", want)
 		}
 	}
-	if len(components) != 4 {
-		t.Fatalf("got %d component rows, want three selectors and refresh", len(components))
+	if len(components) != 5 {
+		t.Fatalf("got %d component rows, want feature menu, three selectors and refresh", len(components))
 	}
 	if got := commonLogChannel(map[string]string{"voice": "a", "message": "b", "member": "a", "mod": "a"}); got != "ตั้งค่าแยกตามประเภทแล้ว" {
 		t.Fatalf("commonLogChannel() = %q", got)
@@ -201,6 +204,69 @@ func TestTicketDestinationShowsActualFallback(t *testing.T) {
 		got := ticketDestination(tc.logs)
 		if !strings.Contains(got, tc.target) || strings.Contains(got, "ห้องสำรอง") != tc.fallback {
 			t.Fatal(got)
+		}
+	}
+}
+
+func TestGuildSetupPolicyAndRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "setup.db")
+	ctx := t.Context()
+	open := func() *storage.Store {
+		st, err := storage.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.ConfigureGuilds([]string{"a", "b"}, map[string][]string{"a": {"roles"}, "b": {"logs"}}, map[string]bool{"member_logs": false, "message_logs": false, "ticket_transcripts": true, "welcome": true, "roles": false})
+		return st
+	}
+	st := open()
+	h := handler{feature.Dependencies{Store: st}}
+	panel, _, err := h.panel(ctx, "a", 0)
+	if err != nil || !strings.Contains(panel.Description, "Message Content Intent") || !strings.Contains(panel.Description, "Server Members Intent") || !strings.Contains(panel.Description, "เจ้าของบอทจำกัดไว้") {
+		t.Fatal("missing setup guidance", err)
+	}
+	session := mockSession(func(r *http.Request) (int, string) { return http.StatusNoContent, "" })
+	click := func(g, key string, perm int64) {
+		i := componentInteraction("setup_features", g, "admin", perm, []string{key})
+		if ok, err := h.handleComponent(ctx, session, i); err != nil || !ok {
+			t.Fatal(key, err)
+		}
+	}
+	const admin = discordgo.PermissionAdministrator
+	click("a", "party", 0)
+	if !st.IsModuleEnabled(ctx, "a", "party") {
+		t.Fatal("revoked admin changed settings")
+	}
+	for _, key := range []string{"tickets", "party", "voice", "welcome", "roles", "logs", "message_logs", "member_logs", "ticket_no_archive"} {
+		click("a", key, admin)
+	}
+	click("b", "roles", admin)
+	click("b", "message_logs", admin)
+	click("b", "unknown", admin)
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for n := 0; n < 2; n++ {
+		st = open()
+		for guild, wants := range map[string]map[string]bool{
+			"a": {"tickets": false, "party": false, "voice": false, "welcome": false, "roles": false, "logs": false, "message_logs": true, "member_logs": true, "ticket_no_archive": true, "ticket_transcripts": false},
+			"b": {"tickets": true, "party": true, "voice": true, "welcome": true, "roles": true, "logs": false, "message_logs": false, "ticket_no_archive": false, "ticket_transcripts": true},
+		} {
+			got, err := st.GetGuildModules(ctx, guild)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for k, v := range wants {
+				if got[k] != v {
+					t.Errorf("restart %d %s.%s=%v want %v", n, guild, k, got[k], v)
+				}
+			}
+			if _, ok := got["unknown"]; ok {
+				t.Fatal("unknown toggle written")
+			}
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

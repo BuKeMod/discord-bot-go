@@ -222,3 +222,21 @@ func integrityCheck(db *sql.DB) error {
 	}
 	return nil
 }
+
+// CheckDatabase inspects existing data without migrations. Do not expose
+// integrity_check details, which may contain private application data.
+func CheckDatabase(path string) error {
+	db, err := openReadOnly(path)
+	if err != nil {
+		return errors.New("SQLite could not be opened read-only")
+	}
+	defer db.Close()
+	if integrityCheck(db) != nil {
+		return errors.New("SQLite integrity check failed")
+	}
+	var found int
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM guild_modules)").Scan(&found); err != nil {
+		return errors.New("SQLite guild_modules is unavailable")
+	}
+	return nil
+}

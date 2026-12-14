@@ -25,6 +25,12 @@ func New(d feature.Dependencies) feature.Module {
 				DefaultMemberPermissions: &admin,
 			},
 			Execute: h.execute,
+		}, {
+			Definition: &discordgo.ApplicationCommand{
+				Name: "repair", Description: "ตรวจหาและแก้การตั้งค่าห้องหรือยศที่ถูกลบ",
+				DefaultMemberPermissions: &admin,
+			},
+			Execute: h.executeRepair,
 		}},
 		ComponentPrefix:  componentPrefix,
 		ComponentHandler: h.handleComponent,
@@ -61,8 +67,43 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 	if h.Store == nil {
 		return true, respond(s, i, "⚠️ ฐานข้อมูลไม่พร้อมใช้งานในขณะนี้")
 	}
+	if strings.HasPrefix(id, "setup_repair_") {
+		return true, h.handleRepairComponent(ctx, s, i, id)
+	}
+	group := ""
+	switch id {
+	case "setup_welcome_channel":
+		group = "welcome"
+	case "setup_logs_channel":
+		group = "logs"
+	case "setup_ticket_channel":
+		group = "tickets"
+	}
+	if group != "" && !h.Store.GroupAllowed(i.GuildID, group) {
+		return true, respond(s, i, "กลุ่มนี้ถูกปิดโดยผู้ดูแลบอท จึงเปลี่ยนการตั้งค่าไม่ได้")
+	}
 
-	if id != "setup_refresh" {
+	if id == "setup_features" {
+		values := i.MessageComponentData().Values
+		if len(values) != 1 || !h.canSelect(i.GuildID, values[0]) {
+			return true, respond(s, i, "ตัวเลือกนี้ใช้ไม่ได้หรือเจ้าของบอทจำกัดไว้ กรุณารีเฟรช")
+		}
+		key := values[0]
+		switch key {
+		case "ticket_transcripts", "ticket_no_archive":
+			if err := h.Store.SetTicketPolicy(ctx, i.GuildID, key == "ticket_transcripts"); err != nil {
+				return true, respond(s, i, "เปลี่ยนนโยบาย Ticket ไม่สำเร็จ")
+			}
+		default:
+			enabled, err := h.Store.ToggleModuleEnabled(ctx, i.GuildID, key)
+			if err != nil {
+				return true, respond(s, i, "เปลี่ยนการตั้งค่าไม่สำเร็จ")
+			}
+			if !enabled {
+				feature.NotifyGroupDisabled(ctx, i.GuildID, key)
+			}
+		}
+	} else if id != "setup_refresh" {
 		values := i.MessageComponentData().Values
 		if len(values) != 1 || values[0] == "" {
 			return true, respond(s, i, "กรุณาเลือกห้องที่ต้องการ")
@@ -125,24 +166,35 @@ func (h *handler) panel(ctx context.Context, guildID string, permissions int64) 
 	if err != nil {
 		return nil, nil, err
 	}
-	configured := func(enabled bool, key string) string {
-		if enabled {
-			return "เปิดใน config"
+	status := func(key string) string {
+		if !h.Store.GroupAllowed(guildID, key) {
+			return "🔒 เจ้าของบอทจำกัดไว้"
 		}
-		return "ปิดใน config · ตั้ง `" + key + "=true`"
+		return moduleStatus(modules[key])
 	}
-	status := func(key string) string { return "กลุ่ม" + moduleStatus(modules[key]) }
-	transcripts := h.Config.TicketTranscriptsEnabled || h.Config.MessageLogsEnabled
+	members := h.Config.WelcomeEnabled || h.Config.MemberLogsEnabled
+	content := h.Config.TicketTranscriptsEnabled || h.Config.MessageLogsEnabled
+	policy := "ยังไม่เลือก · ระงับการปิดห้อง"
+	if modules["ticket_transcripts"] {
+		policy = "ต้องเก็บประวัติก่อนลบห้อง"
+	} else if modules["ticket_no_archive"] {
+		policy = "ลบห้องโดยไม่เก็บประวัติ"
+	}
 	lines := []string{
-		"**Welcome** · " + status("welcome") + " · " + channelDisplay(welcome.Channel),
-		"**Logs** · " + status("logs") + " · " + commonLogChannel(logs),
+		"ห้องหรือยศถูกลบ ใช้ `/repair` เพื่อเลือกใหม่",
 		"**Ticket** · " + status("tickets") + " · " + ticketDestination(logs),
-		"**Roles** · " + status("roles") + " · " + configured(h.Config.RolesEnabled, "ROLES_ENABLED"),
-		"",
-		"**ต้อนรับสมาชิก** · " + configured(h.Config.WelcomeEnabled, "WELCOME_ENABLED"),
-		"**Member logs** · " + configured(h.Config.MemberLogsEnabled, "MEMBER_LOGS_ENABLED"),
-		"**Message logs** · " + configured(h.Config.MessageLogsEnabled, "MESSAGE_LOGS_ENABLED"),
-		"**ประวัติ Ticket** · " + configured(transcripts, "TICKET_TRANSCRIPTS_ENABLED"),
+		"**เมื่อปิด Ticket** · " + policy,
+		"**Party** · " + status("party") + " · **Voice Activity** · " + status("voice"),
+		"**Welcome** · " + status("welcome") + " · " + channelDisplay(welcome.Channel),
+		"**Roles** · " + status("roles"),
+		"**Logs** · " + status("logs") + " · " + commonLogChannel(logs),
+		"**Member logs** · " + status("member_logs") + " · **Message logs** · " + status("message_logs"),
+	}
+	if !members {
+		lines = append(lines, "⚠️ Welcome และ Member logs ขาด Server Members Intent")
+	}
+	if !content {
+		lines = append(lines, "⚠️ Message logs และประวัติ Ticket ขาด Message Content Intent")
 	}
 	if missing := missingPermissions(permissions); len(missing) > 0 {
 		lines = append(lines, "", "⚠️ ในห้องนี้บอทยังขาด "+strings.Join(missing, ", "))
@@ -154,12 +206,12 @@ func (h *handler) panel(ctx context.Context, guildID string, permissions int64) 
 		Description: strings.Join(lines, "\n"),
 		Fields: []*discordgo.MessageEmbedField{
 			{Name: "เริ่มใช้งาน", Value: strings.Join([]string{
-				"• ใช้ `/module` เปิดกลุ่ม แล้วเลือกห้องด้านล่าง ระบบจะบันทึกทันที",
+				"• เลือกฟีเจอร์หรือห้องด้านล่างเพื่อบันทึกทันที ใช้ `/module` สำหรับกลุ่มอื่น",
 				"• ปรับข้อความด้วย `/welcome` ใช้ `{user}` และ `{server}` ได้",
 				"• หากยังไม่ตั้งห้อง Ticket ประวัติจะส่งไปห้อง Logs ที่เลือก ควรตั้งห้อง Ticket ส่วนตัวก่อน",
 				"• ใช้ `/roleconfig` อนุญาตยศให้สมาชิกเลือกด้วย `/role`",
 			}, "\n")},
-			{Name: "ตั้งค่าก่อนเปิดฟีเจอร์", Value: "เปิด Server Members Intent สำหรับ Welcome และ Member logs หรือ Message Content Intent สำหรับ Message logs และประวัติ Ticket ใน Developer Portal แล้วแก้ `.env` และเริ่มบอทใหม่"},
+			{Name: "ตั้งค่าก่อนเปิดฟีเจอร์", Value: "ให้เจ้าของบอทเปิด Server Members Intent หรือ Message Content Intent ที่จำเป็นใน Developer Portal แล้วเริ่มบอทใหม่ เลือกฟีเจอร์ในแต่ละเซิร์ฟแยกกัน"},
 		},
 		Footer: &discordgo.MessageEmbedFooter{Text: "เฉพาะ Administrator · ตรวจสิทธิ์ในห้องปลายทางแยกด้วย"},
 	}
@@ -170,6 +222,17 @@ func (h *handler) panel(ctx context.Context, guildID string, permissions int64) 
 		discordgo.ActionsRow{Components: []discordgo.MessageComponent{
 			discordgo.Button{Label: "รีเฟรชสถานะ", Style: discordgo.SecondaryButton, CustomID: "setup_refresh", Emoji: &discordgo.ComponentEmoji{Name: "🔄"}},
 		}},
+	}
+	var options []discordgo.SelectMenuOption
+	for _, item := range settings {
+		if h.canSelect(guildID, item.Value) {
+			options = append(options, item)
+		}
+	}
+	if len(options) > 0 {
+		components = append([]discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{
+			discordgo.SelectMenu{CustomID: "setup_features", Placeholder: "เปิด/ปิดฟีเจอร์ หรือเลือกนโยบาย Ticket", Options: options, MaxValues: 1},
+		}}}, components...)
 	}
 	return embed, components, nil
 }
@@ -263,4 +326,22 @@ func respond(s *discordgo.Session, i *discordgo.InteractionCreate, message strin
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{Content: message, Flags: discordgo.MessageFlagsEphemeral},
 	})
+}
+
+var settings = []discordgo.SelectMenuOption{
+	{Label: "เปิด/ปิด Ticket", Value: "tickets"}, {Label: "เปิด/ปิด Party", Value: "party"},
+	{Label: "เปิด/ปิด Voice Activity", Value: "voice"}, {Label: "เปิด/ปิด Welcome", Value: "welcome"},
+	{Label: "เปิด/ปิด Roles", Value: "roles"}, {Label: "เปิด/ปิด Logs", Value: "logs"},
+	{Label: "เปิด/ปิด Member logs", Value: "member_logs"}, {Label: "เปิด/ปิด Message logs", Value: "message_logs"},
+	{Label: "Ticket · ต้องเก็บประวัติก่อนลบห้อง", Value: "ticket_transcripts"},
+	{Label: "Ticket · อนุญาตลบห้องโดยไม่เก็บประวัติ", Value: "ticket_no_archive", Description: "ผู้ปิดต้องยืนยันการลบถาวรทุกครั้ง"},
+}
+
+func (h *handler) canSelect(guild, key string) bool {
+	for _, item := range settings {
+		if item.Value == key {
+			return h.Store.GroupAllowed(guild, key) && (key != "ticket_no_archive" || h.Store.GroupAllowed(guild, "ticket_transcripts"))
+		}
+	}
+	return false
 }

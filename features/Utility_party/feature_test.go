@@ -3,11 +3,72 @@ package utility_party
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"io"
+	"net/http"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/bwmarrin/discordgo"
 	_ "modernc.org/sqlite"
+	"personal-discord-bot/internal/feature"
+	"personal-discord-bot/internal/storage"
 )
+
+type fixtureHTTP func(*http.Request) (*http.Response, error)
+
+func (f fixtureHTTP) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestExistingPartyButtonAfterRestart(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	first, err := storage.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &repository{db: first.SQL()}
+	if err := r.migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	id, err := r.createParty(ctx, &Party{GuildID: "old-guild", HostID: "host", ChannelID: "room", Game: "test",
+		MaxPlayers: 3, Status: "open", ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := storage.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	module := New(feature.Dependencies{Store: reopened})
+	session, _ := discordgo.New("Bot fixture")
+	session.Client = &http.Client{Transport: fixtureHTTP(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	})}
+	for _, guild := range []string{"wrong-guild", "old-guild"} {
+		i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+			ID: "interaction", Token: "fixture", GuildID: guild, Type: discordgo.InteractionMessageComponent,
+			Member: &discordgo.Member{User: &discordgo.User{ID: "guest"}},
+			Data:   discordgo.MessageComponentInteractionData{CustomID: fmt.Sprintf("party_join:%d", id)},
+		}}
+		if handled, err := module.ComponentHandler(ctx, session, i); err != nil || !handled {
+			t.Fatal(handled, err)
+		}
+		members, err := (&repository{db: reopened.SQL()}).getMembers(ctx, id)
+		want := 1
+		if guild == "old-guild" {
+			want = 2
+		}
+		if err != nil || len(members) != want {
+			t.Fatalf("members = %+v, err = %v, want count %d", members, err, want)
+		}
+	}
+}
 
 func TestParseGameTime(t *testing.T) {
 	cases := []struct {

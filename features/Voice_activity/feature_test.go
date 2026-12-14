@@ -11,6 +11,39 @@ import (
 	"personal-discord-bot/internal/storage"
 )
 
+func TestVoiceTotalsSurviveOpeningExistingDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "existing.db")
+	initial, err := storage.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := &module{Dependencies: structDependencies(initial)}
+	if err := first.migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := initial.SQL().Exec("INSERT INTO voice_activity VALUES ('g','u',120,123)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := initial.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := storage.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	upgraded := &module{Dependencies: structDependencies(reopened), pending: make(map[string]pendingDuration)}
+	if err := upgraded.migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := upgraded.saveDuration("g", "u", 30, 456); err != nil {
+		t.Fatal(err)
+	}
+	if got := storedSeconds(t, reopened, "g", "u"); got != 150 {
+		t.Fatalf("voice totals after restart = %d, want 150", got)
+	}
+}
+
 func voiceModule(t *testing.T) (*module, *storage.Store) {
 	t.Helper()
 	s, err := storage.Open(filepath.Join(t.TempDir(), "voice.db"))

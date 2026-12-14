@@ -17,19 +17,24 @@ type memberSnapshot struct {
 	roles []string
 }
 
+type memberKey struct {
+	guildID string
+	userID  string
+}
+
 type module struct {
 	feature.Dependencies
 	mu        sync.Mutex
-	snapshots map[string]memberSnapshot // userID -> snapshot
+	snapshots map[memberKey]memberSnapshot
 }
 
 func New(d feature.Dependencies) feature.Module {
-	if !d.Config.MemberLogsEnabled {
+	if !d.Config.MemberLogsEnabled && !d.Config.WelcomeEnabled {
 		return feature.Module{Name: "Logs_member", Group: "logs"}
 	}
 	m := &module{
 		Dependencies: d,
-		snapshots:    make(map[string]memberSnapshot),
+		snapshots:    make(map[memberKey]memberSnapshot),
 	}
 
 	return feature.Module{
@@ -51,16 +56,17 @@ func (m *module) onMemberAdd(s *discordgo.Session, e *discordgo.GuildMemberAdd) 
 		guildID = m.Config.GuildID
 	}
 
-	m.mu.Lock()
-	m.snapshots[e.User.ID] = memberSnapshot{nick: e.Nick, roles: append([]string(nil), e.Roles...)}
-	m.mu.Unlock()
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if !m.Store.IsModuleEnabled(ctx, guildID, "logs") {
+	if !m.Store.IsModuleEnabled(ctx, guildID, "logs") || !m.Store.IsModuleEnabled(ctx, guildID, "member_logs") {
 		return
 	}
+
+	key := memberKey{guildID: guildID, userID: e.User.ID}
+	m.mu.Lock()
+	m.snapshots[key] = memberSnapshot{nick: e.Nick, roles: append([]string(nil), e.Roles...)}
+	m.mu.Unlock()
 
 	logChannelID, err := m.Store.LogChannel(ctx, guildID, "member")
 	if err != nil || logChannelID == "" {
@@ -107,17 +113,18 @@ func (m *module) onMemberRemove(s *discordgo.Session, e *discordgo.GuildMemberRe
 		guildID = m.Config.GuildID
 	}
 
-	m.mu.Lock()
-	snap, hadSnap := m.snapshots[e.User.ID]
-	delete(m.snapshots, e.User.ID)
-	m.mu.Unlock()
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if !m.Store.IsModuleEnabled(ctx, guildID, "logs") {
+	if !m.Store.IsModuleEnabled(ctx, guildID, "logs") || !m.Store.IsModuleEnabled(ctx, guildID, "member_logs") {
 		return
 	}
+
+	key := memberKey{guildID: guildID, userID: e.User.ID}
+	m.mu.Lock()
+	snap, hadSnap := m.snapshots[key]
+	delete(m.snapshots, key)
+	m.mu.Unlock()
 
 	logChannelID, err := m.Store.LogChannel(ctx, guildID, "member")
 	if err != nil || logChannelID == "" {
@@ -175,13 +182,18 @@ func (m *module) onMemberUpdate(s *discordgo.Session, e *discordgo.GuildMemberUp
 		guildID = m.Config.GuildID
 	}
 
-	m.mu.Lock()
-	old, hadOld := m.snapshots[e.User.ID]
-	m.snapshots[e.User.ID] = memberSnapshot{nick: e.Nick, roles: append([]string(nil), e.Roles...)}
-	m.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if !m.Store.IsModuleEnabled(ctx, guildID, "logs") || !m.Store.IsModuleEnabled(ctx, guildID, "member_logs") {
+		return
+	}
 
+	key := memberKey{guildID: guildID, userID: e.User.ID}
+	m.mu.Lock()
+	old, hadOld := m.snapshots[key]
+	m.snapshots[key] = memberSnapshot{nick: e.Nick, roles: append([]string(nil), e.Roles...)}
+	m.mu.Unlock()
 	if !hadOld {
-		// First time seeing this member in memory, no diff available
 		return
 	}
 
@@ -230,13 +242,6 @@ func (m *module) onMemberUpdate(s *discordgo.Session, e *discordgo.GuildMemberUp
 	}
 
 	if len(changes) == 0 {
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if !m.Store.IsModuleEnabled(ctx, guildID, "logs") {
 		return
 	}
 

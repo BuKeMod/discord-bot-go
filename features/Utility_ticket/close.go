@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bwmarrin/discordgo"
+	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/featureutil"
 	"personal-discord-bot/internal/storage"
 )
@@ -48,7 +49,7 @@ func (h *handler) start(ctx context.Context, s *discordgo.Session) error {
 				if ctx.Err() != nil {
 					return
 				}
-				if h.Store.IsModuleEnabled(ctx, j.guild, "tickets") {
+				if h.Store.IsModuleEnabled(ctx, j.guild, "tickets") && h.Store.IsModuleEnabled(ctx, j.guild, "ticket_transcripts") {
 					h.queueClose(s, j, nil)
 				}
 			}
@@ -86,9 +87,22 @@ func (h *handler) startTicketClose(ctx context.Context, s *discordgo.Session, i 
 	if denial, err := h.checkCloser(ctx, i); denial != "" || err != nil {
 		return denial, err
 	}
+	if h.Store.IsModuleEnabled(ctx, i.GuildID, "ticket_no_archive") {
+		if i.Type == discordgo.InteractionApplicationCommand {
+			feature.SetComponents(ctx, []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{
+				discordgo.Button{CustomID: "ticket_close_no_archive", Label: "ยืนยันลบห้องโดยไม่เก็บประวัติ", Style: discordgo.DangerButton},
+				discordgo.Button{CustomID: "ticket_close_cancel", Label: "ยกเลิก", Style: discordgo.SecondaryButton},
+			}}})
+			return "ห้องนี้จะถูกลบถาวรโดยไม่บันทึกประวัติ", nil
+		}
+		return "นโยบายเปลี่ยนแล้ว กรุณากดปิด Ticket ใหม่", nil
+	}
 	req := closeRequest{i.GuildID, i.ChannelID, i.Member.User.ID, reason}
 	if !h.Config.TicketTranscriptsEnabled && !h.Config.MessageLogsEnabled {
-		return "กรุณาให้ผู้ดูแลเปิด Message Content Intent และตั้ง TICKET_TRANSCRIPTS_ENABLED=true ก่อนปิด Ticket", nil
+		return "กรุณาให้ผู้ดูแลเปิด Message Content Intent แล้วเริ่มบอทใหม่ หรือเลือกนโยบายไม่เก็บประวัติใน /setup", nil
+	}
+	if !h.Store.IsModuleEnabled(ctx, i.GuildID, "tickets") || !h.Store.IsModuleEnabled(ctx, i.GuildID, "ticket_transcripts") {
+		return "ยังปิด Ticket ไม่ได้ ให้ผู้ดูแลเลือกนโยบายเก็บประวัติใน /setup ห้องนี้จะยังอยู่", nil
 	}
 	if !h.queueClose(s, req, i.Interaction) {
 		return "กำลังปิด Ticket นี้อยู่", nil
@@ -142,7 +156,7 @@ func (h *handler) closeTicket(ctx context.Context, s *discordgo.Session, req clo
 	if err != nil || ch == nil || ch.GuildID != guild {
 		return errors.New("channel")
 	}
-	if !h.Config.TicketTranscriptsEnabled && !h.Config.MessageLogsEnabled {
+	if (!h.Config.TicketTranscriptsEnabled && !h.Config.MessageLogsEnabled) || !h.Store.IsModuleEnabled(ctx, guild, "tickets") || !h.Store.IsModuleEnabled(ctx, guild, "ticket_transcripts") {
 		return errors.New("message content intent")
 	}
 	allowed, err := featureutil.BotHasChannelPermissions(ctx, s, guild, h.BotID, ch, discordgo.PermissionViewChannel|discordgo.PermissionReadMessageHistory)
@@ -271,4 +285,28 @@ func sendPart(ctx context.Context, s *discordgo.Session, target string, num int,
 		return errors.New("send transcript")
 	}
 	return nil
+}
+
+// This path is exclusive to a fresh, explicit no-archive confirmation.
+// Recovery and legacy confirmations must never fall back to deleting a room.
+func (h *handler) deleteWithoutArchive(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) error {
+	if _, busy := h.active.LoadOrStore(i.ChannelID, true); busy {
+		return errors.New("close in progress")
+	}
+	defer h.active.Delete(i.ChannelID)
+	if denial, err := h.checkCloser(ctx, i); err != nil || denial != "" {
+		return errors.New("not authorized")
+	}
+	ch, err := s.Channel(i.ChannelID, discordgo.WithContext(ctx))
+	if err != nil || ch == nil || ch.ID != i.ChannelID || ch.GuildID != i.GuildID {
+		return errors.New("channel")
+	}
+	settings, err := h.Store.GetGuildModules(ctx, i.GuildID)
+	if err != nil || !settings["tickets"] || !settings["ticket_no_archive"] || settings["ticket_transcripts"] {
+		return errors.New("no archive not authorized")
+	}
+	if _, err := s.ChannelDelete(i.ChannelID, discordgo.WithContext(ctx)); err != nil {
+		return errors.New("delete channel")
+	}
+	return h.markClosed(ctx, i.ChannelID)
 }

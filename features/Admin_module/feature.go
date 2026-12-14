@@ -95,7 +95,10 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 	case "module_toggle_select":
 		values := i.MessageComponentData().Values
 		if len(values) > 0 {
-			if _, ok := guildmodule.Lookup(values[0]); !ok {
+			if !h.Store.GroupAllowed(i.GuildID, values[0]) {
+				return true, s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseChannelMessageWithSource, Data: &discordgo.InteractionResponseData{Content: "เจ้าของบอทจำกัดฟีเจอร์นี้ในเซิร์ฟเวอร์นี้", Flags: discordgo.MessageFlagsEphemeral}})
+			}
+			if _, ok := moduleOption(values[0]); !ok {
 				return true, respondModuleFailure(s, i)
 			}
 			enabled, err := h.Store.ToggleModuleEnabled(ctx, i.GuildID, values[0])
@@ -163,7 +166,11 @@ func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guild
 	var statusLines []string
 	var selectOptions []discordgo.SelectMenuOption
 
-	for _, item := range guildmodule.Groups() {
+	for _, item := range moduleOptions() {
+		if !store.GroupAllowed(guildID, item.Key) {
+			statusLines = append(statusLines, "• 🔒 **"+item.Name+"** จำกัดโดยเจ้าของบอท")
+			continue
+		}
 		enabled := modules[item.Key]
 		statusEmoji := "🔴 ปิดใช้งาน"
 		actionLabel := "[ปิดอยู่ ➔ คลิกเพื่อเปิด]"
@@ -228,5 +235,24 @@ func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guild
 		},
 	}
 
+	if len(selectOptions) == 0 {
+		components = components[1:]
+	}
 	return embed, components, nil
+}
+
+// Sensitive options require a separate choice. Bulk enabling groups never
+// opts a guild into collecting message content or member activity.
+func moduleOptions() []guildmodule.Group {
+	return append(guildmodule.Groups(),
+		guildmodule.Group{Key: "member_logs", Name: "Member logs", Emoji: "📋", Description: "บันทึกสมาชิก ต้องเปิด Logs และ Server Members Intent"},
+		guildmodule.Group{Key: "message_logs", Name: "Message logs", Emoji: "📋", Description: "บันทึกข้อความ ต้องเปิด Logs และ Message Content Intent"})
+}
+func moduleOption(key string) (guildmodule.Group, bool) {
+	for _, g := range moduleOptions() {
+		if g.Key == key {
+			return g, true
+		}
+	}
+	return guildmodule.Group{}, false
 }

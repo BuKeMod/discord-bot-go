@@ -11,7 +11,11 @@ flock -n 9 || { echo 'Another install or update is running.' >&2; exit 1; }
 if sudo test -f /etc/systemd/system/discord-bot.service; then
  echo 'Service already installed. Use ./scripts/update.sh with a binary path.' >&2; exit 1
 fi
-[[ -f .env ]] || { echo 'Create .env with token and guild ID first.' >&2; exit 1; }
+[[ -f .env ]] || { echo 'Run the package binary with --data-dir . -setup first.' >&2; exit 1; }
+if grep -E '^[[:space:]]*(export[[:space:]]+)?DB_PATH[[:space:]]*[:=]' .env | grep -Evq '=[[:space:]]*(\./)?data/bot\.db[[:space:]]*$'; then
+ echo 'Custom DB_PATH detected. Stop the bot, copy a verified snapshot to data/bot.db and remove the override in the installation copy of .env.' >&2
+ exit 1
+fi
 if sudo test -e /etc/discord-bot.env; then
  sudo "./$binary" -check -env-file /etc/discord-bot.env
 else
@@ -65,5 +69,15 @@ if ! sudo systemctl enable --now discord-bot; then
  sudo rm -f /etc/systemd/system/discord-bot.service
  sudo systemctl daemon-reload
  exit 1
+fi
+if [[ -f scripts/get.sh && -f scripts/update.sh ]]; then
+ sudo install -d -o root -g root -m 755 /opt/discord-bot/scripts
+ sudo install -o root -g root -m 755 scripts/get.sh /opt/discord-bot/get.sh
+ sudo install -o root -g root -m 755 scripts/update.sh /opt/discord-bot/scripts/update.sh
+fi
+if ! sudo test -e /usr/local/bin/discord-bot && ! sudo test -L /usr/local/bin/discord-bot; then
+ sudo ln -s /opt/discord-bot/discord-bot /usr/local/bin/discord-bot
+elif ! sudo test -L /usr/local/bin/discord-bot || [[ $(sudo readlink /usr/local/bin/discord-bot) != /opt/discord-bot/discord-bot ]]; then
+ echo '/usr/local/bin/discord-bot already exists; leaving it untouched.' >&2
 fi
 sudo systemctl --no-pager status discord-bot

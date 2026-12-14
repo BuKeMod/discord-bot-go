@@ -29,7 +29,7 @@ type Handler struct {
 }
 
 func (h *Handler) Handle(s *discordgo.Session, i *discordgo.InteractionCreate) {
-	if !h.Config.MultiGuild && i.GuildID != h.Config.GuildID {
+	if (!h.Config.MultiGuild && i.GuildID != h.Config.GuildID) || (h.Store != nil && !h.Store.GuildAllowed(i.GuildID)) {
 		return
 	}
 	if i.Member == nil || i.Member.User == nil {

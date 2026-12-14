@@ -2,15 +2,36 @@ package config
 
 import (
 	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 )
+
+func TestUpgradeChecksLegacyEnvironmentWithoutRewritingIt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".env")
+	legacy := "DISCORD_TOKEN=fixture\nDISCORD_GUILD_ID=123456789012345678\nDB_PATH=legacy.db\nWELCOME_ENABLED=true\nTICKET_TRANSCRIPT_ENABLED=true\n"
+	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadFile(path)
+	if err != nil || c.DBPath != "legacy.db" || !c.WelcomeEnabled || c.TicketTranscriptsEnabled {
+		t.Fatal("legacy values were changed or an unknown flag activated", err)
+	}
+	if !slices.Equal(c.Warnings, []string{"TICKET_TRANSCRIPT_ENABLED"}) {
+		t.Fatal(c.Warnings)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != legacy {
+		t.Fatal("environment file was modified", err)
+	}
+}
 
 func TestLogAndTicketSettingsIndependentOfRoles(t *testing.T) {
 	values := map[string]string{
 		"DISCORD_TOKEN": "fixture", "DISCORD_GUILD_ID": "123456789012345678",
 		"MEMBER_LOGS_ENABLED": "true", "MESSAGE_LOGS_ENABLED": "true", "TICKET_TRANSCRIPTS_ENABLED": "true",
 	}
-	cfg, err := parse(func(key string) string { return values[key] })
+	cfg, err := parseFileValues(values)
 	if err != nil || !cfg.MemberLogsEnabled || !cfg.MessageLogsEnabled || !cfg.TicketTranscriptsEnabled || cfg.RolesEnabled {
 		t.Fatal("unexpected flag parsing", err)
 	}
