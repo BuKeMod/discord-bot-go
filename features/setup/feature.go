@@ -176,7 +176,7 @@ func (h *handler) panel(ctx context.Context, guildID string, permissions int64) 
 	content := h.Config.TicketTranscriptsEnabled || h.Config.MessageLogsEnabled
 	policy := "ยังไม่เลือก · ระงับการปิดห้อง"
 	if modules["ticket_transcripts"] {
-		policy = "ต้องเก็บประวัติก่อนลบห้อง"
+		policy = "เก็บประวัติและเก็บห้องไว้ให้ผู้ดูแลยืนยันลบ"
 	} else if modules["ticket_no_archive"] {
 		policy = "ลบห้องโดยไม่เก็บประวัติ"
 	}
@@ -262,9 +262,6 @@ func ticketDestination(logs map[string]string) string {
 	if target == "" {
 		return "ส่งประวัติทาง DM ให้เจ้าของ Ticket"
 	}
-	if logs["ticket"] == "" {
-		return "⚠️ ใช้ห้องสำรอง " + channelDisplay(target) + " ตรวจสิทธิ์ก่อนส่งประวัติ"
-	}
 	return channelDisplay(target)
 }
 
@@ -333,7 +330,7 @@ var settings = []discordgo.SelectMenuOption{
 	{Label: "เปิด/ปิด Voice Activity", Value: "voice"}, {Label: "เปิด/ปิด Welcome", Value: "welcome"},
 	{Label: "เปิด/ปิด Roles", Value: "roles"}, {Label: "เปิด/ปิด Logs", Value: "logs"},
 	{Label: "เปิด/ปิด Member logs", Value: "member_logs"}, {Label: "เปิด/ปิด Message logs", Value: "message_logs"},
-	{Label: "Ticket · ต้องเก็บประวัติก่อนลบห้อง", Value: "ticket_transcripts"},
+	{Label: "Ticket · เก็บประวัติและเก็บห้องไว้", Value: "ticket_transcripts"},
 	{Label: "Ticket · อนุญาตลบห้องโดยไม่เก็บประวัติ", Value: "ticket_no_archive", Description: "ผู้ปิดต้องยืนยันการลบถาวรทุกครั้ง"},
 }
 

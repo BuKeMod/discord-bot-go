@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
+	"net/url"
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
@@ -16,6 +18,11 @@ import (
 // commonly available upload limit and split only between complete messages.
 const transcriptPartMaxBytes = 8 * 1024 * 1024
 const transcriptPageSize = 100
+const transcriptMaxMessages = 5000
+const transcriptMaxHistoryBytes = 16 * 1024 * 1024
+const transcriptMaxOutputBytes = 24 * 1024 * 1024
+
+var errTranscriptLimit = errors.New("transcript exceeds archive limits")
 
 func readTranscript(ctx context.Context, s *discordgo.Session, channelID string) ([]*discordgo.Message, string, error) {
 	if s == nil {
@@ -35,6 +42,7 @@ func collectMessages(ctx context.Context, fetch transcriptFetch) ([]*discordgo.M
 	var messages []*discordgo.Message // fetched newest first; renderer preserves this contract
 	newestID := ""
 	before := ""
+	retainedBytes := 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, "", fmt.Errorf("transcript fetch: %w", err)
@@ -49,15 +57,36 @@ func collectMessages(ctx context.Context, fetch transcriptFetch) ([]*discordgo.M
 		if len(page) == 0 {
 			break
 		}
+		if len(page) > transcriptPageSize || len(page)+len(messages) > transcriptMaxMessages {
+			return nil, "", errTranscriptLimit
+		}
 		for _, msg := range page {
 			if msg == nil || msg.ID == "" {
 				return nil, "", fmt.Errorf("invalid message in transcript")
 			}
+			entry := &discordgo.Message{ID: msg.ID, Timestamp: msg.Timestamp, Content: msg.Content}
+			retainedBytes += len(msg.ID) + len(msg.Content)
+			if author := msg.Author; author != nil {
+				entry.Author = &discordgo.User{ID: author.ID, Username: author.Username, Discriminator: author.Discriminator, Avatar: author.Avatar}
+				retainedBytes += len(author.ID) + len(author.Username) + len(author.Discriminator) + len(author.Avatar)
+			}
+			for _, file := range msg.Attachments {
+				if file != nil {
+					retainedBytes += len(file.ID) + len(file.Filename) + len(file.URL) + 64
+					if retainedBytes > transcriptMaxHistoryBytes {
+						return nil, "", errTranscriptLimit
+					}
+					entry.Attachments = append(entry.Attachments, &discordgo.MessageAttachment{ID: file.ID, Filename: file.Filename, URL: file.URL})
+				}
+			}
+			if retainedBytes > transcriptMaxHistoryBytes {
+				return nil, "", errTranscriptLimit
+			}
+			messages = append(messages, entry)
 		}
 		if newestID == "" {
 			newestID = page[0].ID
 		}
-		messages = append(messages, page...)
 		if len(page) < transcriptPageSize {
 			break
 		}
@@ -106,6 +135,7 @@ func splitTranscriptMessages(guildID, channelID string, ticketNum int, ownerID, 
 	header := buf.String()
 	const footer = "</div></body></html>"
 	var parts [][]byte
+	completedBytes := 0
 	for i := len(messages) - 1; i >= 0; i-- {
 		row := renderMessage(messages[i])
 		if len(header)+len(row)+len(footer) > transcriptPartMaxBytes {
@@ -113,9 +143,13 @@ func splitTranscriptMessages(guildID, channelID string, ticketNum int, ownerID, 
 		}
 		if buf.Len()+len(row)+len(footer) > transcriptPartMaxBytes {
 			buf.WriteString(footer)
+			completedBytes += buf.Len()
 			parts = append(parts, buf.Bytes())
 			buf = bytes.Buffer{}
 			buf.WriteString(header)
+		}
+		if completedBytes+buf.Len()+len(row)+len(footer) > transcriptMaxOutputBytes {
+			return nil, errTranscriptLimit
 		}
 		buf.WriteString(row)
 	}
@@ -142,9 +176,29 @@ func renderMessage(msg *discordgo.Message) string {
 	buf.WriteString(`<div class="msg-body"><div class="msg-header"><span class="username">` + html.EscapeString(name) + `</span><span class="timestamp">` + html.EscapeString(msg.Timestamp.Format("02/01/2006 15:04:05")) + `</span></div><div class="content">` + strings.ReplaceAll(html.EscapeString(msg.Content), "\n", "<br>") + `</div>`)
 	for _, att := range msg.Attachments {
 		if att != nil {
-			buf.WriteString(`<div class="attachment">📎 ไฟล์แนบ: <a href="` + html.EscapeString(att.URL) + `" target="_blank">` + html.EscapeString(att.Filename) + `</a></div>`)
+			buf.WriteString(`<div class="attachment">📎 ไฟล์แนบ: `)
+			name := html.EscapeString(att.Filename)
+			if trustedAttachmentURL(att.URL) {
+				buf.WriteString(`<a href="` + html.EscapeString(att.URL) + `" target="_blank" rel="noopener noreferrer">` + name + `</a>`)
+			} else {
+				buf.WriteString(name)
+			}
+			buf.WriteString(`</div>`)
 		}
 	}
 	buf.WriteString(`</div></div>`)
 	return buf.String()
+}
+
+func trustedAttachmentURL(raw string) bool {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil || !strings.HasPrefix(parsed.EscapedPath(), "/attachments/") {
+		return false
+	}
+	switch strings.ToLower(parsed.Host) {
+	case "cdn.discordapp.com", "media.discordapp.net":
+		return true
+	default:
+		return false
+	}
 }

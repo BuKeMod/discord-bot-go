@@ -48,6 +48,8 @@ discord-bot -check -env-file /path/to/config
 
 เปลี่ยนชื่อไฟล์ตามระบบ หากออฟไลน์ใช้ `update PATH_TO_BINARY PATH_TO_SHA256SUMS` ซึ่งตรวจฐานข้อมูลในเครื่องโดยไม่เชื่อม Discord ใช้กับ config จากไฟล์ที่ไม่มี `DISCORD_TOKEN` หรือ `DB_PATH` ถูก environment ทับ
 
+สำหรับ release ที่มี build attestation ใช้ `update --require-provenance` กับ GitHub CLI ที่ลงชื่อเข้าใช้แล้ว ตัวอัปเดตตรวจ workflow, tag และ commit ที่ GitHub ระบุก่อนรันไบนารี บน Ubuntu ใช้ `bash get.sh --update --require-provenance` หรือ `discord-bot update --require-provenance` เมื่อสคริปต์ที่ติดตั้งรองรับตัวเลือกนี้ โหมดบังคับจะหยุดเมื่อ release เก่ายังไม่มี attestation
+
 สำหรับ Ubuntu service ใช้ `sudo discord-bot update` เพื่ออัปเดตและเปิดใหม่ หากตรวจความพร้อมไม่ผ่าน ระบบคืน binary, config, unit และฐานข้อมูลก่อนอัปเดต
 
 อัปเดตออฟไลน์จากแพ็กเกจใหม่ที่แตกไว้ในโฟลเดอร์แยก (เปลี่ยน CPU ให้ตรงเครื่อง):

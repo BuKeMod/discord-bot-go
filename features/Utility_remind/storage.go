@@ -39,7 +39,7 @@ func (r *repository) add(ctx context.Context, j job) error {
 	if err = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM utility_remind_jobs WHERE guild=? AND user=?", j.Guild, j.User).Scan(&own); err != nil {
 		return err
 	}
-	if err = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM utility_remind_jobs WHERE guild=?", j.Guild).Scan(&total); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM utility_remind_jobs WHERE guild=? AND status IN ('pending','preparing','sending','processing')`, j.Guild).Scan(&total); err != nil {
 		return err
 	}
 	if own >= 20 || total >= 1000 {
@@ -68,7 +68,7 @@ func (r *repository) list(ctx context.Context, guild, user string) ([]job, error
 	return jobs, rows.Err()
 }
 func (r *repository) cancel(ctx context.Context, guild, user, id string) (bool, error) {
-	result, err := r.db.ExecContext(ctx, "DELETE FROM utility_remind_jobs WHERE id=? AND guild=? AND user=? AND status IN ('pending','failed')", id, guild, user)
+	result, err := r.db.ExecContext(ctx, "DELETE FROM utility_remind_jobs WHERE id=? AND guild=? AND user=? AND status IN ('pending','failed','delivery_unknown')", id, guild, user)
 	if err != nil {
 		return false, err
 	}
@@ -81,10 +81,15 @@ func (r *repository) claim(ctx context.Context, guild string, now int64) (*job, 
 		return nil, err
 	}
 	defer tx.Rollback()
+	// A process that stopped after entering sending may already have delivered the message.
+	if _, err := tx.ExecContext(ctx, `UPDATE utility_remind_jobs SET status=CASE WHEN status='preparing' THEN 'failed' ELSE 'delivery_unknown' END, lease_until=0
+		WHERE lease_until<=? AND (status IN ('sending','processing') OR (status='preparing' AND attempts>=5)) AND (?='' OR guild=?)`, now, guild, guild); err != nil {
+		return nil, err
+	}
 	var j job
 	// Skip restricted guilds without consuming retries or starving other jobs.
 	query := `SELECT id,guild,user,message,due,next_attempt,attempts FROM utility_remind_jobs j
- WHERE ((status='pending' AND next_attempt<=?) OR (status='processing' AND lease_until<=?))
+ WHERE attempts<5 AND ((status='pending' AND next_attempt<=?) OR (status='preparing' AND lease_until<=?))
  AND NOT EXISTS (SELECT 1 FROM guild_modules WHERE guild=j.guild AND module='utility' AND enabled=0)`
 	args := []any{now, now}
 	if guild != "" {
@@ -113,9 +118,10 @@ func (r *repository) claim(ctx context.Context, guild string, now int64) (*job, 
 		return nil, err
 	}
 	if !found {
-		return nil, nil
+		return nil, tx.Commit()
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE utility_remind_jobs SET status='processing',lease_until=?,attempts=attempts+1 WHERE id=?", now+60, j.ID)
+	j.Lease, j.Status = now+60, "preparing"
+	_, err = tx.ExecContext(ctx, "UPDATE utility_remind_jobs SET status='preparing',lease_until=?,attempts=attempts+1 WHERE id=?", j.Lease, j.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -125,8 +131,38 @@ func (r *repository) claim(ctx context.Context, guild string, now int64) (*job, 
 	}
 	return &j, nil
 }
-func (r *repository) complete(ctx context.Context, id string) error {
-	_, err := r.db.ExecContext(ctx, "DELETE FROM utility_remind_jobs WHERE id=?", id)
+func (r *repository) startSend(ctx context.Context, j *job, now int64) (bool, error) {
+	if r.allowed != nil && !r.allowed(j.Guild, "utility") {
+		return false, r.releasePreparation(ctx, *j)
+	}
+	res, err := r.db.ExecContext(ctx, `UPDATE utility_remind_jobs AS j SET status='sending'
+		WHERE id=? AND guild=? AND status='preparing' AND lease_until=? AND lease_until>?
+		AND NOT EXISTS (SELECT 1 FROM guild_modules WHERE guild=j.guild AND module='utility' AND enabled=0)`, j.ID, j.Guild, j.Lease, now)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if n == 1 {
+		j.Status = "sending"
+	} else if err == nil {
+		err = r.releasePreparation(ctx, *j)
+	}
+	return n == 1, err
+}
+
+func (r *repository) releasePreparation(ctx context.Context, j job) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE utility_remind_jobs SET status='pending',lease_until=0,attempts=MAX(0,attempts-1)
+		WHERE id=? AND guild=? AND status='preparing' AND lease_until=?`, j.ID, j.Guild, j.Lease)
+	return err
+}
+
+func (r *repository) complete(ctx context.Context, j job) error {
+	_, err := r.db.ExecContext(ctx, "DELETE FROM utility_remind_jobs WHERE id=? AND status='sending' AND lease_until=?", j.ID, j.Lease)
+	return err
+}
+
+func (r *repository) markUnknown(ctx context.Context, j job) error {
+	_, err := r.db.ExecContext(ctx, "UPDATE utility_remind_jobs SET status='delivery_unknown',lease_until=0 WHERE id=? AND status='sending' AND lease_until=?", j.ID, j.Lease)
 	return err
 }
 func (r *repository) retry(ctx context.Context, j job, now int64, permanent bool) error {
@@ -138,7 +174,7 @@ func (r *repository) retry(ctx context.Context, j job, now int64, permanent bool
 	for k := 1; k < j.Attempts && k < 5; k++ {
 		delay *= 2
 	}
-	_, err := r.db.ExecContext(ctx, "UPDATE utility_remind_jobs SET status=?,next_attempt=?,lease_until=0 WHERE id=?", status, now+delay, j.ID)
+	_, err := r.db.ExecContext(ctx, "UPDATE utility_remind_jobs SET status=?,next_attempt=?,lease_until=0 WHERE id=? AND status=? AND lease_until=?", status, now+delay, j.ID, j.Status, j.Lease)
 	if err != nil {
 		return fmt.Errorf("persist retry: %w", err)
 	}

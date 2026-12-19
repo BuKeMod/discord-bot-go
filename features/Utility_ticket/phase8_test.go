@@ -39,9 +39,11 @@ func (d *phase8Transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	case strings.HasSuffix(r.URL.Path, "/channels/new-ticket"):
 		body = `{"id":"new-ticket","guild_id":"g"}`
 	case strings.HasSuffix(r.URL.Path, "/channels/log"):
-		body = `{"id":"log","guild_id":"g"}`
+		body = `{"id":"log","guild_id":"g","permission_overwrites":[{"id":"g","type":0,"deny":"1024"}]}`
 	case strings.HasSuffix(r.URL.Path, "/members/bot"):
 		body = `{"roles":[]}`
+	case strings.HasSuffix(r.URL.Path, "/members/owner"):
+		body = `{"user":{"id":"owner"},"roles":[]}`
 	case strings.HasSuffix(r.URL.Path, "/roles"):
 		body = `[{"id":"g","permissions":"8"}]`
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/messages"):
@@ -119,8 +121,8 @@ INSERT INTO log_channels VALUES ('g','ticket','log');`)
 	}
 	h.handleComponent(ctx, s, click("close", "new-ticket", "owner", "ticket_close_confirm"))
 	h.workers.Wait()
-	if d.deletes.Load() != 1 || !d.archived.Load() || d.premature.Load() {
-		t.Fatalf("close did not archive before delete: deletes=%d archived=%t premature=%t", d.deletes.Load(), d.archived.Load(), d.premature.Load())
+	if d.deletes.Load() != 0 || !d.archived.Load() {
+		t.Fatalf("close must archive and retain the room: deletes=%d archived=%t", d.deletes.Load(), d.archived.Load())
 	}
 	if room, err := store.GetActiveTicket(ctx, "g", "owner"); err != nil || room != "" {
 		t.Fatalf("closed ticket still active: %q, %v", room, err)

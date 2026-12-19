@@ -2,6 +2,8 @@ package utility_ticket
 
 import (
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -157,3 +159,136 @@ func TestTicketCreationGuard(t *testing.T) {
 		t.Fatal(id, err)
 	}
 }
+
+func TestTicketReusesRoomAfterDBAndWelcomeFailures(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "ticket.db")
+	st, err := storage.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { st.Close() }()
+	if _, err := st.SQL().Exec(`CREATE TRIGGER stop_ticket_record BEFORE INSERT ON tickets BEGIN SELECT RAISE(ABORT,'fixture'); END`); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := discordgo.New("Bot test")
+	var topic string
+	var creates, welcomes int
+	s.Client = &http.Client{Transport: ticketOpenTransport(func(r *http.Request) (*http.Response, error) {
+		status, body := 200, `{}`
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/guilds/g/channels") && r.Method == http.MethodPost:
+			creates++
+			var data discordgo.GuildChannelCreateData
+			if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
+				return nil, err
+			}
+			topic = data.Topic
+			body = `{"id":"room","guild_id":"g","type":0}`
+		case strings.HasSuffix(r.URL.Path, "/guilds/g/channels") && r.Method == http.MethodGet:
+			body = fmt.Sprintf(`[{"id":"room","guild_id":"g","type":0,"topic":%q}]`, topic)
+		case strings.HasSuffix(r.URL.Path, "/channels/room"):
+			body = `{"id":"room","guild_id":"g","type":0}`
+		case strings.HasSuffix(r.URL.Path, "/channels/room/messages") && r.Method == http.MethodPost:
+			welcomes++
+			if welcomes == 1 {
+				status = http.StatusForbidden
+			} else {
+				body = `{"id":"welcome"}`
+			}
+		case strings.HasSuffix(r.URL.Path, "/channels/room/messages"):
+			body = `[]`
+		}
+		return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	press := func() {
+		h := handler{Dependencies: feature.Dependencies{Store: st, BotID: "bot"}}
+		h.createTicket(ctx, s, ticketOpenClick())
+	}
+	press()
+	if creates != 1 || welcomes != 0 {
+		t.Fatalf("unexpected initial work: %d/%d", creates, welcomes)
+	}
+	if _, err := st.SQL().Exec(`DROP TRIGGER stop_ticket_record`); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	st, err = storage.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	press()
+	press()
+	press()
+	id, err := st.GetActiveTicket(ctx, "g", "member")
+	if err != nil || id != "room" || creates != 1 || welcomes != 2 {
+		t.Fatalf("room=%q creates=%d welcomes=%d: %v", id, creates, welcomes, err)
+	}
+}
+
+func TestOpenReconcilesOnlyConfirmedLostRooms(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			ctx := t.Context()
+			st, err := storage.Open(filepath.Join(t.TempDir(), "ticket.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			if err := st.CreateTicket(ctx, "missing", "g", "member", 77, 100); err != nil {
+				t.Fatal(err)
+			}
+			s, _ := discordgo.New("Bot test")
+			creates := 0
+			s.Client = &http.Client{Transport: ticketOpenTransport(func(r *http.Request) (*http.Response, error) {
+				code, body := 200, `{"id":"done"}`
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/channels/missing"):
+					code, body = status, `{"code":10003}`
+				case strings.HasSuffix(r.URL.Path, "/guilds/g/channels"):
+					creates++
+					body = `{"id":"replacement","guild_id":"g","type":0}`
+				}
+				return &http.Response{StatusCode: code, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+			h := handler{Dependencies: feature.Dependencies{Store: st, BotID: "bot"}}
+			h.createTicket(ctx, s, ticketOpenClick())
+			old, err := st.GetTicket(ctx, "missing")
+			if err != nil || (old.Status == "closed") != (status == http.StatusNotFound) || (creates == 1) != (status == http.StatusNotFound) {
+				t.Fatalf("old ticket=%+v creates=%d %v", old, creates, err)
+			}
+		})
+	}
+}
+
+func TestClosingTicketReleasesUnfinishedWelcomeRecovery(t *testing.T) {
+	ctx := t.Context()
+	st, err := storage.Open(filepath.Join(t.TempDir(), "opening.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	h := handler{Dependencies: feature.Dependencies{Store: st}}
+	opening, err := h.reserveTicketOpening(ctx, "g", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateTicket(ctx, "room", "g", "owner", opening.number, opening.created); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.markClosed(ctx, "room"); err != nil {
+		t.Fatal(err)
+	}
+	next, err := h.reserveTicketOpening(ctx, "g", "owner")
+	if err != nil || next.number <= opening.number {
+		t.Fatalf("closed room blocked next ticket opening: %+v %v", next, err)
+	}
+}
+
+func ticketOpenClick() *discordgo.InteractionCreate {
+	return &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{ID: "open", Token: "fixture", GuildID: "g", Type: discordgo.InteractionMessageComponent, Member: &discordgo.Member{User: &discordgo.User{ID: "member"}}}}
+}
+
+type ticketOpenTransport func(*http.Request) (*http.Response, error)
+
+func (f ticketOpenTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

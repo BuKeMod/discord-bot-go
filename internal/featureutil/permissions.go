@@ -22,9 +22,16 @@ func BotHasChannelPermissions(ctx context.Context, s *discordgo.Session, guildID
 		return false, fmt.Errorf("อ่าน role ไม่สำเร็จ: %w", err)
 	}
 
+	return ChannelPermissions(guildID, botID, bot.Roles, roles, ch)&needed == needed, nil
+}
+
+// ChannelPermissions applies Discord's guild-role and channel-overwrite precedence.
+func ChannelPermissions(guildID, memberID string, memberRoles []string, roles []*discordgo.Role, ch *discordgo.Channel) int64 {
 	roleMap := make(map[string]*discordgo.Role, len(roles))
 	for _, r := range roles {
-		roleMap[r.ID] = r
+		if r != nil {
+			roleMap[r.ID] = r
+		}
 	}
 
 	// 3. Compute base permissions
@@ -34,7 +41,7 @@ func BotHasChannelPermissions(ctx context.Context, s *discordgo.Session, guildID
 		basePerms |= everyone.Permissions
 	}
 	// Add permissions of bot's assigned roles
-	for _, rID := range bot.Roles {
+	for _, rID := range memberRoles {
 		if r, ok := roleMap[rID]; ok {
 			basePerms |= r.Permissions
 		}
@@ -42,14 +49,14 @@ func BotHasChannelPermissions(ctx context.Context, s *discordgo.Session, guildID
 
 	// Administrator bypasses ALL channel overwrites and grants all permissions!
 	if basePerms&discordgo.PermissionAdministrator != 0 {
-		return true, nil
+		return -1
 	}
 
 	// 4. Apply channel permission overwrites
 	if ch != nil {
 		// A. Apply @everyone overwrite
 		for _, ow := range ch.PermissionOverwrites {
-			if ow.ID == guildID {
+			if ow != nil && ow.ID == guildID && ow.Type == discordgo.PermissionOverwriteTypeRole {
 				basePerms &= ^ow.Deny
 				basePerms |= ow.Allow
 				break
@@ -59,8 +66,8 @@ func BotHasChannelPermissions(ctx context.Context, s *discordgo.Session, guildID
 		// B. Apply role overwrites
 		var roleDeny, roleAllow int64
 		for _, ow := range ch.PermissionOverwrites {
-			if ow.Type == discordgo.PermissionOverwriteTypeRole {
-				for _, rID := range bot.Roles {
+			if ow != nil && ow.Type == discordgo.PermissionOverwriteTypeRole {
+				for _, rID := range memberRoles {
 					if ow.ID == rID {
 						roleDeny |= ow.Deny
 						roleAllow |= ow.Allow
@@ -74,7 +81,7 @@ func BotHasChannelPermissions(ctx context.Context, s *discordgo.Session, guildID
 
 		// C. Apply member-specific overwrite for the bot
 		for _, ow := range ch.PermissionOverwrites {
-			if ow.Type == discordgo.PermissionOverwriteTypeMember && ow.ID == botID {
+			if ow != nil && ow.Type == discordgo.PermissionOverwriteTypeMember && ow.ID == memberID {
 				basePerms &= ^ow.Deny
 				basePerms |= ow.Allow
 				break
@@ -82,5 +89,5 @@ func BotHasChannelPermissions(ctx context.Context, s *discordgo.Session, guildID
 		}
 	}
 
-	return (basePerms & needed) == needed, nil
+	return basePerms
 }

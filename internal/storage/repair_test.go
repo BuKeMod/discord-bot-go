@@ -17,6 +17,9 @@ func TestRepairOnlyChangesPreviewedSetting(t *testing.T) {
 		if err := s.SetLogChannel(ctx, g, "all", "lost"); err != nil {
 			t.Fatal(err)
 		}
+		if err := s.SetLogChannel(ctx, g, "ticket", "lost"); err != nil {
+			t.Fatal(err)
+		}
 		if err := s.SetTicketConfig(ctx, g, "category", "role"); err != nil {
 			t.Fatal(err)
 		}

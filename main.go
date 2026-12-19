@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"sync"
 	"syscall"
 	"time"
 
@@ -22,25 +21,6 @@ import (
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/storage"
 )
-
-// gate stops accepting work before waiting, avoiding Add/Wait races at shutdown.
-type gate struct {
-	mu      sync.Mutex
-	closing bool
-	wg      sync.WaitGroup
-}
-
-func (g *gate) run(fn func()) {
-	g.mu.Lock()
-	if g.closing {
-		g.mu.Unlock()
-		return
-	}
-	g.wg.Add(1)
-	g.mu.Unlock()
-	go func() { defer g.wg.Done(); fn() }()
-}
-func (g *gate) stop() { g.mu.Lock(); g.closing = true; g.mu.Unlock(); g.wg.Wait() }
 
 func run(ctx context.Context, args []string) error {
 	return runWithConsole(ctx, args, interactive(), prompt)
@@ -288,69 +268,79 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	}
 	defer registry.Stop()
 	s.Identify.Intents = registry.Intents()
+	s.State.TrackVoice = s.Identify.Intents&discordgo.IntentsGuildVoiceStates != 0
 	h := &commands.Handler{Registry: registry, Config: c, Store: store}
-	var work gate
+	events := newGate("events", 16, 64)
+	interactions := newGate("interactions", 8, 8)
+	stopWork := func() {
+		interactions.stop()
+		events.stop()
+	}
 	monitor := monitorGateway(s)
-	s.AddHandler(func(s *discordgo.Session, i *discordgo.InteractionCreate) { work.run(func() { h.Handle(s, i) }) })
+	s.AddHandler(func(s *discordgo.Session, i *discordgo.InteractionCreate) {
+		if i != nil && i.Interaction != nil {
+			interactions.run(i.ID, func() { h.Handle(s, i) })
+		}
+	})
 	s.AddHandler(func(s *discordgo.Session, e *discordgo.GuildMemberAdd) {
-		if e == nil || e.Member == nil || !store.GuildAllowed(e.GuildID) {
+		if e == nil || e.Member == nil || e.User == nil || !store.GuildAllowed(e.GuildID) {
 			return
 		}
-		work.run(func() { registry.MemberAdd(s, e) })
+		events.run(e.GuildID+":"+e.User.ID, func() { registry.MemberAdd(s, e) })
 	})
 	s.AddHandler(func(s *discordgo.Session, e *discordgo.GuildMemberRemove) {
-		if e == nil || e.Member == nil || !store.GuildAllowed(e.GuildID) {
+		if e == nil || e.Member == nil || e.User == nil || !store.GuildAllowed(e.GuildID) {
 			return
 		}
-		work.run(func() { registry.MemberRemove(s, e) })
+		events.run(e.GuildID+":"+e.User.ID, func() { registry.MemberRemove(s, e) })
 	})
 	s.AddHandler(func(s *discordgo.Session, e *discordgo.GuildMemberUpdate) {
-		if e == nil || e.Member == nil || !store.GuildAllowed(e.GuildID) {
+		if e == nil || e.Member == nil || e.User == nil || !store.GuildAllowed(e.GuildID) {
 			return
 		}
-		work.run(func() { registry.MemberUpdate(s, e) })
+		events.run(e.GuildID+":"+e.User.ID, func() { registry.MemberUpdate(s, e) })
 	})
 	s.AddHandler(func(s *discordgo.Session, e *discordgo.VoiceStateUpdate) {
 		if e == nil || e.VoiceState == nil || !store.GuildAllowed(e.GuildID) {
 			return
 		}
-		work.run(func() { registry.VoiceStateUpdate(s, e) })
+		events.run(e.GuildID+":"+e.UserID, func() { registry.VoiceStateUpdate(s, e) })
 	})
 	s.AddHandler(func(s *discordgo.Session, e *discordgo.MessageCreate) {
 		if e == nil || e.Message == nil || !store.GuildAllowed(e.GuildID) {
 			return
 		}
-		work.run(func() { registry.MessageCreate(s, e) })
+		events.run(e.GuildID+":"+e.ChannelID, func() { registry.MessageCreate(s, e) })
 	})
 	s.AddHandler(func(s *discordgo.Session, e *discordgo.MessageUpdate) {
 		if e == nil || e.Message == nil || !store.GuildAllowed(e.GuildID) {
 			return
 		}
-		work.run(func() { registry.MessageUpdate(s, e) })
+		events.run(e.GuildID+":"+e.ChannelID, func() { registry.MessageUpdate(s, e) })
 	})
 	s.AddHandler(func(s *discordgo.Session, e *discordgo.MessageDelete) {
 		if e == nil || e.Message == nil || !store.GuildAllowed(e.GuildID) {
 			return
 		}
-		work.run(func() { registry.MessageDelete(s, e) })
+		events.run(e.GuildID+":"+e.ChannelID, func() { registry.MessageDelete(s, e) })
 	})
 	s.AddHandler(func(s *discordgo.Session, e *discordgo.GuildBanAdd) {
 		if e == nil || e.User == nil || !store.GuildAllowed(e.GuildID) {
 			return
 		}
-		work.run(func() { registry.GuildBanAdd(s, e) })
+		events.run(e.GuildID+":"+e.User.ID, func() { registry.GuildBanAdd(s, e) })
 	})
 	s.AddHandler(func(s *discordgo.Session, e *discordgo.GuildBanRemove) {
 		if e == nil || e.User == nil || !store.GuildAllowed(e.GuildID) {
 			return
 		}
-		work.run(func() { registry.GuildBanRemove(s, e) })
+		events.run(e.GuildID+":"+e.User.ID, func() { registry.GuildBanRemove(s, e) })
 	})
 
 	s.AddHandler(func(s *discordgo.Session, r *discordgo.Ready) {
 		slog.Info("gateway ready", "bot_username", r.User.Username, "bot_id", r.User.ID)
 		if c.BotStatus != "" {
-			work.run(func() {
+			events.run("presence", func() {
 				if err := s.UpdateListeningStatus(c.BotStatus); err != nil {
 					slog.Warn("failed to set bot listening status", "error", err)
 				}
@@ -361,7 +351,7 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 		slog.Warn("gateway disconnected; automatic reconnect enabled")
 	})
 	if err = s.Open(); err != nil {
-		work.stop()
+		stopWork()
 		showIntents(registry.Intents())
 		return fmt.Errorf("เปิด Discord Gateway ไม่ได้ ตรวจเครือข่ายและ Privileged Gateway Intents: %w", err)
 	}
@@ -382,7 +372,7 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 		}
 	}
 	if err != nil {
-		work.stop()
+		stopWork()
 		_ = s.Close()
 		return err
 	}
@@ -392,7 +382,7 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	slog.Info("bot started", "multi_guild", c.MultiGuild, "guild", c.GuildID, "members_intent", c.WelcomeEnabled)
 	<-ctx.Done()
 	slog.Info("shutting down")
-	work.stop()
+	stopWork()
 	registry.Stop()
 	return s.Close()
 }

@@ -18,8 +18,14 @@ for script in install update; do
 done
 cat > "$sandbox/mock/sudo" <<'MOCK'
 #!/usr/bin/env bash
+export DEPLOY_TEST_UID=root
 case "$1" in
   -v) exit 0;;
+  -u)
+    export DEPLOY_TEST_UID="$2"
+    shift 2
+    if [[ "$1" == -- ]]; then shift; fi
+    exec "$@";;
   install)
     shift
     args=()
@@ -86,6 +92,11 @@ esac
 MOCK
 cat > "$sandbox/bin/discord-bot-linux-amd64" <<'BOT'
 #!/usr/bin/env bash
+printf '%s %s\n' "$1" "${DEPLOY_TEST_UID:-caller}" >> "$DEPLOY_TEST_ROOT/bot-invocations"
+if [[ ${DEPLOY_TEST_UID:-caller} == root ]]; then
+  printf 'Bot ran as root for %s\n' "$1" >&2
+  exit 91
+fi
 if [[ "$1" == -health ]]; then
   ! grep -q '^FAIL_HEALTH=1$' "$DEPLOY_TEST_ROOT/etc/discord-bot.env"
   exit $?
@@ -228,6 +239,10 @@ cmp data/bot.db "$db"
 grep -qx 'before update' "$db-wal"
 [[ ! -e "$db-shm" && -f active ]]
 grep -qx 'after update' opt/discord-bot/rollback/db
+
+grep -qx -- '-check discord-bot' bot-invocations
+grep -qx -- '-health discord-bot' bot-invocations
+if grep -q ' root$' bot-invocations; then exit 1; fi
 
 if bash scripts/update.sh --source; then
   echo 'Expected source build failure even with a prebuilt binary present' >&2

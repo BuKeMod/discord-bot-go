@@ -27,10 +27,13 @@ PY
 cat > "$bot" <<'PY'
 #!/usr/bin/python3
 import os, signal, socket, sqlite3, sys
+assert os.geteuid() != 0, f"bot invoked as root: {sys.argv[1:]}"
 if sys.argv[1:2] == ["backup"]:
     os.execv("./real-bot", ["real-bot", *sys.argv[1:]])
 if sys.argv[1:2] == ["-check"]:
-    sys.exit(0 if sys.argv[2] == "-env-file" and os.path.isfile(sys.argv[3]) else 1)
+    assert sys.argv[2] == "-env-file"
+    with open(sys.argv[3]) as config:
+        sys.exit(0 if "DISCORD_TOKEN=fixture" in config.read().splitlines() else 1)
 if sys.argv[1:2] == ["-register"]:
     sys.exit(0 if os.environ["DISCORD_TOKEN"] == "fixture" else 1)
 if sys.argv[1:2] == ["-health"]:
@@ -76,11 +79,11 @@ grep -q 'Restoring the prior binary' rollback.log
 sudo cmp previous /opt/discord-bot/discord-bot
 sudo cmp .env /etc/discord-bot.env
 sudo cmp previous-unit /etc/systemd/system/discord-bot.service
-sudo /opt/discord-bot/discord-bot -health
+sudo -u discord-bot -- /opt/discord-bot/discord-bot -health
 sudo systemctl is-active --quiet discord-bot
 sudo bash /opt/discord-bot/scripts/update.sh --rollback --yes
 sudo cmp .env /etc/discord-bot.env
-sudo /opt/discord-bot/discord-bot -health
+sudo -u discord-bot -- /opt/discord-bot/discord-bot -health
 sudo systemctl is-active --quiet discord-bot
 if sudo grep -q -- '-serve-health' /etc/systemd/system/discord-bot.service; then exit 1; fi
 sudo systemctl disable --now discord-bot

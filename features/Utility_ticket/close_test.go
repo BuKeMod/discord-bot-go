@@ -1,8 +1,12 @@
 package utility_ticket
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -20,6 +24,16 @@ type ticketDiscord struct {
 	failRead, failSend, failDelete, blockDM bool
 	sends, deletes                          atomic.Int32
 	barrier                                 chan struct{}
+	archiveACL, changedArchiveACL           string
+	ageRestricted                           bool
+	archiveChecks                           int
+	uploadTargets                           []string
+	archiveContent                          string
+	archiveNonce                            string
+	roomMissingAfterDelete                  bool
+	revokeSupportAfterRead                  bool
+	supportRevoked                          bool
+	adminRevoked                            bool
 }
 
 func (d *ticketDiscord) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -35,14 +49,43 @@ func (d *ticketDiscord) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		return response(200, `{"id":"c"}`)
 	case strings.HasSuffix(path, "/channels/c"):
-		return response(200, `{"id":"c","guild_id":"g"}`)
+		if d.roomMissingAfterDelete && d.deletes.Load() > 0 {
+			return response(404, `{"code":10003}`)
+		}
+		return response(200, fmt.Sprintf(`{"id":"c","guild_id":"g","nsfw":%t,"permission_overwrites":[{"id":"g","type":0,"deny":"1024"},{"id":"support","type":0,"allow":"66560"}]}`, d.ageRestricted))
 	case strings.HasSuffix(path, "/channels/log"):
-		return response(200, `{"id":"log","guild_id":"g"}`)
+		acl := d.archiveACL
+		if d.archiveChecks > 0 && d.changedArchiveACL != "" {
+			acl = d.changedArchiveACL
+		}
+		d.archiveChecks++
+		if acl == "" {
+			acl = `[{"id":"g","type":0,"deny":"1024"}]`
+		}
+		return response(200, `{"id":"log","guild_id":"g","permission_overwrites":`+acl+`}`)
 	case strings.HasSuffix(path, "/members/bot"):
-		return response(200, `{"roles":[]}`)
+		return response(200, `{"roles":["admin-role"]}`)
+	case strings.HasSuffix(path, "/members/owner"):
+		return response(200, `{"user":{"id":"owner"},"roles":[]}`)
+	case strings.HasSuffix(path, "/members/u"), strings.HasSuffix(path, "/members/v"), strings.HasSuffix(path, "/members/admin"):
+		user := path[strings.LastIndex(path, "/")+1:]
+		if user == "admin" && d.adminRevoked {
+			return response(200, `{"user":{"id":"admin"},"roles":[]}`)
+		}
+		return response(200, fmt.Sprintf(`{"user":{"id":%q},"roles":["admin-role"]}`, user))
+	case strings.HasSuffix(path, "/members/agent"):
+		if d.supportRevoked {
+			return response(200, `{"user":{"id":"agent"},"roles":[]}`)
+		}
+		return response(200, `{"user":{"id":"agent"},"roles":["support"]}`)
+	case strings.HasSuffix(path, "/guilds/g"):
+		return response(200, `{"id":"g","owner_id":"guild-owner"}`)
 	case strings.HasSuffix(path, "/roles"):
-		return response(200, `[{"id":"g","permissions":"8"}]`)
+		return response(200, `[{"id":"g","permissions":"0"},{"id":"admin-role","permissions":"8"},{"id":"support","permissions":"0"}]`)
 	case strings.HasSuffix(path, "/channels/c/messages"):
+		if d.revokeSupportAfterRead {
+			d.supportRevoked = true
+		}
 		if d.edited && d.sends.Load() > 0 {
 			return response(200, `[{"id":"21","content":"changed"}]`)
 		}
@@ -58,7 +101,13 @@ func (d *ticketDiscord) RoundTrip(r *http.Request) (*http.Response, error) {
 			return response(403, "{}")
 		}
 		return response(200, `{"id":"dm"}`)
+	case tktArchiveHistory(r, path):
+		if d.archiveContent == "" {
+			return response(200, `[]`)
+		}
+		return response(200, fmt.Sprintf(`[{"id":"receipt","content":%q,"author":{"id":"bot"},"attachments":[{"filename":"ticket-0001-001.html"}]}]`, d.archiveContent))
 	case r.Method == "POST" && strings.HasSuffix(path, "/messages"):
+		d.uploadTargets = append(d.uploadTargets, path)
 		d.sends.Add(1)
 		if d.barrier != nil {
 			<-d.barrier
@@ -66,9 +115,82 @@ func (d *ticketDiscord) RoundTrip(r *http.Request) (*http.Response, error) {
 		if d.failSend {
 			return response(403, "{}")
 		}
+		_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err == nil && params["boundary"] != "" {
+			p, err := multipart.NewReader(r.Body, params["boundary"]).NextPart()
+			if err != nil {
+				return nil, err
+			}
+			var data struct {
+				Content string
+				Nonce   string
+				Enforce bool `json:"enforce_nonce"`
+			}
+			if err := json.NewDecoder(p).Decode(&data); err != nil || !data.Enforce {
+				return nil, fmt.Errorf("missing archive nonce: %v", err)
+			}
+			d.archiveContent, d.archiveNonce = data.Content, data.Nonce
+		}
 		return response(200, `{"id":"receipt"}`)
 	default:
 		return nil, fmt.Errorf("unexpected request %s %s", r.Method, path)
+	}
+}
+
+func tktArchiveHistory(r *http.Request, path string) bool {
+	return r.Method == http.MethodGet && strings.HasSuffix(path, "/channels/dm/messages")
+}
+
+func TestAgeRestrictedTicketIsNotExported(t *testing.T) {
+	d := &ticketDiscord{ageRestricted: true}
+	h, s, _ := ticketFixture(t, d)
+	err := h.closeTicket(t.Context(), s, closeRequest{"g", "c", "u", "reason"}, false)
+	if err == nil || d.sends.Load() != 0 || d.deletes.Load() != 0 {
+		t.Fatalf("expected age-restricted room retained without export: %v", err)
+	}
+}
+
+func TestTranscriptDeliveryUsesOnlyAuthorizedAudience(t *testing.T) {
+	const (
+		restricted = `[{"id":"g","type":0,"deny":"1024"},{"id":"support","type":0,"allow":"1024"}]`
+		otherRole  = `[{"id":"g","type":0,"deny":"1024"},{"id":"other","type":0,"allow":"1024"}]`
+	)
+	for _, tc := range []struct {
+		name, kind, acl, changed string
+		wantGuildLog, fail       bool
+		blockDM                  bool
+	}{
+		{name: "dedicated support log", kind: "ticket", acl: restricted, wantGuildLog: true, blockDM: true},
+		{name: "public ticket log uses owner DM", kind: "ticket", acl: `[]`},
+		{name: "unrelated role uses owner DM", kind: "ticket", acl: otherRole},
+		{name: "moderation log is not a ticket destination", kind: "mod", acl: restricted},
+		{name: "public log and blocked DM keep the room", kind: "ticket", acl: `[]`, fail: true, blockDM: true},
+		{name: "audience widens after destination selection", kind: "ticket", acl: restricted, changed: `[]`, fail: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &ticketDiscord{archiveACL: tc.acl, changedArchiveACL: tc.changed, blockDM: tc.blockDM}
+			h, s, _ := ticketFixture(t, d)
+			if err := h.Store.SetTicketConfig(t.Context(), "g", "", "support"); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.Store.SetLogChannel(t.Context(), "g", tc.kind, "log"); err != nil {
+				t.Fatal(err)
+			}
+			err := h.closeTicket(t.Context(), s, closeRequest{"g", "c", "u", "reason"}, false)
+			if tc.fail {
+				if err == nil || d.deletes.Load() != 0 || len(d.uploadTargets) != 0 {
+					t.Fatalf("expected retained room without transcript upload: %v, %v", err, d.uploadTargets)
+				}
+				return
+			}
+			want := "/channels/dm/messages"
+			if tc.wantGuildLog {
+				want = "/channels/log/messages"
+			}
+			if err != nil || len(d.uploadTargets) != 1 || !strings.HasSuffix(d.uploadTargets[0], want) {
+				t.Fatalf("expected only %s: %v, %v", want, err, d.uploadTargets)
+			}
+		})
 	}
 }
 
@@ -116,13 +238,17 @@ func TestCloseKeepsChannelOnFailure(t *testing.T) {
 }
 
 func TestRestartResumesAfterSuccessfulArchive(t *testing.T) {
-	d := &ticketDiscord{failDelete: true, blockDM: true}
+	d := &ticketDiscord{blockDM: true}
 	h, s, path := ticketFixture(t, d)
 	if err := h.Store.SetLogChannel(t.Context(), "g", "ticket", "log"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.closeTicket(t.Context(), s, closeRequest{"g", "c", "u", "reason"}, false); err == nil || d.deletes.Load() != 1 {
-		t.Fatalf("expected delete failure, got %v", err)
+	blockClosedStatus(t, h)
+	if err := h.closeTicket(t.Context(), s, closeRequest{"g", "c", "u", "reason"}, false); err == nil || d.deletes.Load() != 0 {
+		t.Fatalf("expected recording closure to fail with the room retained, got %v", err)
+	}
+	if _, err := h.Store.SQL().Exec("DROP TRIGGER block_closed_status"); err != nil {
+		t.Fatal(err)
 	}
 	if err := h.Store.Close(); err != nil {
 		t.Fatal(err)
@@ -133,14 +259,13 @@ func TestRestartResumesAfterSuccessfulArchive(t *testing.T) {
 	}
 	defer reopened.Close()
 	h.Store = reopened
-	d.failDelete = false
 	m := New(h.Dependencies)
 	if err := m.Start(t.Context(), s); err != nil {
 		t.Fatal(err)
 	}
 	m.Stop()
 	ticket, err := reopened.GetTicket(t.Context(), "c")
-	if err != nil || ticket.Status != "closed" || d.sends.Load() != 1 || d.deletes.Load() != 2 {
+	if err != nil || ticket.Status != "closed" || d.sends.Load() != 1 || d.deletes.Load() != 0 {
 		t.Fatalf("recovery ticket=%+v err=%v sends=%d deletes=%d", ticket, err, d.sends.Load(), d.deletes.Load())
 	}
 }
@@ -153,8 +278,12 @@ func TestConcurrentCloseOnlyArchivesOnce(t *testing.T) {
 	second := h.queueClose(s, closeRequest{"g", "c", "u", "reason"}, interaction)
 	close(d.barrier)
 	h.workers.Wait()
-	if !first || second || d.sends.Load() != 1 || d.deletes.Load() != 1 {
+	if !first || second || d.sends.Load() != 1 || d.deletes.Load() != 0 {
 		t.Fatal("duplicate or missing close")
+	}
+	ticket, err := h.Store.GetTicket(t.Context(), "c")
+	if err != nil || ticket == nil || ticket.Status != "closed" {
+		t.Fatalf("archived ticket must be closed with its room retained: %+v, %v", ticket, err)
 	}
 }
 
@@ -171,13 +300,14 @@ func TestEditDuringDeliveryBlocksDeleteAndRecovery(t *testing.T) {
 }
 
 func TestManualRetryUsesCurrentCloserAndReason(t *testing.T) {
-	d := &ticketDiscord{failDelete: true}
+	d := &ticketDiscord{}
 	h, s, _ := ticketFixture(t, d)
+	blockClosedStatus(t, h)
 	if err := h.closeTicket(t.Context(), s, closeRequest{"g", "c", "u", "first"}, false); err == nil {
-		t.Fatal("expected failed delete")
+		t.Fatal("expected failure recording closure")
 	}
 	if err := h.closeTicket(t.Context(), s, closeRequest{"g", "c", "v", "second"}, false); err == nil {
-		t.Fatal("expected failed delete")
+		t.Fatal("expected failure recording closure")
 	}
 	var closer, reason string
 	err := h.Store.SQL().QueryRowContext(t.Context(), "SELECT closer,reason FROM ticket_archives WHERE channel_id='c'").Scan(&closer, &reason)
@@ -199,7 +329,7 @@ func TestCloseAccess(t *testing.T) {
 		{"owner", "", 0, true}, {"agent", "support", 0, true}, {"admin", "", discordgo.PermissionAdministrator, true}, {"other", "unrelated", discordgo.PermissionViewChannel, false},
 	} {
 		i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{GuildID: "g", ChannelID: "c", Member: &discordgo.Member{User: &discordgo.User{ID: tc.id}, Roles: []string{tc.role}, Permissions: tc.perm}}}
-		denial, err := h.checkCloser(t.Context(), i)
+		denial, err := h.checkCloser(t.Context(), s, i)
 		if err != nil || (denial == "") != tc.allowed {
 			t.Fatalf("%s: denial=%q err=%v", tc.id, denial, err)
 		}
@@ -213,22 +343,140 @@ func TestCloseAccess(t *testing.T) {
 	}
 }
 
+func TestSupportNeedsLiveMembershipAndTicketChannelAccess(t *testing.T) {
+	for _, revoke := range []bool{false, true} {
+		d := &ticketDiscord{revokeSupportAfterRead: revoke}
+		h, s, _ := ticketFixture(t, d)
+		ctx := t.Context()
+		if err := h.Store.SetTicketConfig(ctx, "g", "", "rotated"); err != nil {
+			t.Fatal(err)
+		}
+		i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{GuildID: "g", ChannelID: "c",
+			Member: &discordgo.Member{User: &discordgo.User{ID: "agent"}, Roles: []string{"rotated"}}}}
+		if denial, err := h.checkCloser(ctx, s, i); err != nil || denial == "" {
+			t.Fatalf("configured role without access approved: %q, %v", denial, err)
+		}
+		if err := h.Store.SetTicketConfig(ctx, "g", "", "support"); err != nil {
+			t.Fatal(err)
+		}
+		err := h.closeTicket(ctx, s, closeRequest{"g", "c", "agent", "reason"}, false)
+		if revoke {
+			if !errors.Is(err, errTicketCloserRevoked) || d.sends.Load() != 0 {
+				t.Fatalf("revoked agent reached delivery: %v, %d", err, d.sends.Load())
+			}
+		} else if err != nil || d.sends.Load() != 1 {
+			t.Fatalf("authorized agent could not close: %v, %d", err, d.sends.Load())
+		}
+	}
+}
+
+func TestArchiveConcurrencyHasABound(t *testing.T) {
+	h := &handler{}
+	first := h.acquireArchiveSlot(t.Context(), false)
+	second := h.acquireArchiveSlot(t.Context(), false)
+	if first == nil || second == nil || h.acquireArchiveSlot(t.Context(), false) != nil {
+		t.Fatal("expected exactly two archive slots")
+	}
+	first()
+	third := h.acquireArchiveSlot(t.Context(), false)
+	if third == nil {
+		t.Fatal("released slot was not reusable")
+	}
+	second()
+	third()
+}
+
 func TestLegacyCheckpointCannotAuthorizeDeletion(t *testing.T) {
-	d := &ticketDiscord{failDelete: true}
+	d := &ticketDiscord{}
 	h, s, _ := ticketFixture(t, d)
 	req := closeRequest{"g", "c", "u", "reason"}
+	blockClosedStatus(t, h)
 	if err := h.closeTicket(t.Context(), s, req, false); err == nil {
-		t.Fatal("expected failed delete")
+		t.Fatal("expected failure recording closure")
 	}
 	if _, err := h.Store.SQL().ExecContext(t.Context(), "UPDATE ticket_archives SET digest='legacy'"); err != nil {
 		t.Fatal(err)
 	}
-	d.failDelete = false
-	if err := h.closeTicket(t.Context(), s, req, true); err == nil || d.deletes.Load() != 1 {
+	if _, err := h.Store.SQL().Exec("DROP TRIGGER block_closed_status"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.closeTicket(t.Context(), s, req, true); err == nil || d.deletes.Load() != 0 {
 		t.Fatalf("unsafe recovery: %v", err)
 	}
-	if err := h.closeTicket(t.Context(), s, req, false); err != nil || d.sends.Load() != 2 {
+	if err := h.closeTicket(t.Context(), s, req, false); err != nil || d.sends.Load() != 1 {
 		t.Fatalf("manual archive: %v", err)
+	}
+}
+
+func TestLostArchiveReceiptIsRecoveredWithoutUploadingAgain(t *testing.T) {
+	d := &ticketDiscord{}
+	h, s, _ := ticketFixture(t, d)
+	ctx := t.Context()
+	if _, err := h.Store.SQL().Exec(`CREATE TRIGGER block_receipt BEFORE UPDATE ON ticket_archive_deliveries BEGIN SELECT RAISE(ABORT,'fixture'); END`); err != nil {
+		t.Fatal(err)
+	}
+	req := closeRequest{"g", "c", "owner", "reason"}
+	if err := h.closeTicket(ctx, s, req, false); err == nil || d.sends.Load() != 1 || d.archiveNonce == "" {
+		t.Fatalf("expected lost upload receipt: %v", err)
+	}
+	if _, err := h.Store.SQL().Exec(`DROP TRIGGER block_receipt`); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.closeTicket(ctx, s, req, false); err != nil || d.sends.Load() != 1 {
+		t.Fatalf("failed to reconcile accepted upload: sends=%d, %v", d.sends.Load(), err)
+	}
+}
+
+func blockClosedStatus(t *testing.T, h *handler) {
+	t.Helper()
+	if _, err := h.Store.SQL().Exec(`CREATE TRIGGER block_closed_status BEFORE UPDATE ON tickets
+		WHEN NEW.status='closed' BEGIN SELECT RAISE(ABORT,'fixture'); END`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestArchivedTicketDeletionRequiresFreshAdminConfirmation(t *testing.T) {
+	d := &ticketDiscord{}
+	h, s, _ := ticketFixture(t, d)
+	ctx := t.Context()
+	if err := h.closeTicket(ctx, s, closeRequest{"g", "c", "owner", "reason"}, false); err != nil || d.deletes.Load() != 0 {
+		t.Fatalf("close must retain the room: %v", err)
+	}
+	i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{GuildID: "g", ChannelID: "c", Member: &discordgo.Member{User: &discordgo.User{ID: "admin"}, Permissions: discordgo.PermissionAdministrator}}}
+	responseCtx, response := feature.ContextWithResponse(ctx)
+	if _, err := h.prepareArchiveDeletion(responseCtx, i); err != nil || len(response.Components) != 1 {
+		t.Fatalf("missing administrator confirmation: %v", err)
+	}
+	button := response.Components[0].(discordgo.ActionsRow).Components[0].(discordgo.Button)
+	digest, ok := strings.CutPrefix(button.CustomID, "ticket_delete_archived:")
+	if !ok {
+		t.Fatalf("wrong confirmation: %s", button.CustomID)
+	}
+	i.Member.Permissions = discordgo.PermissionManageChannels
+	if err := h.deleteArchivedTicket(ctx, s, i, digest); err == nil {
+		t.Fatal("non-admin deleted archive")
+	}
+	i.Member.Permissions = discordgo.PermissionAdministrator
+	i.GuildID = "different"
+	if err := h.deleteArchivedTicket(ctx, s, i, digest); err == nil {
+		t.Fatal("cross-guild confirmation accepted")
+	}
+	i.GuildID = "g"
+	d.edited = true
+	if err := h.deleteArchivedTicket(ctx, s, i, digest); err == nil || d.deletes.Load() != 0 {
+		t.Fatalf("modified history must block deletion: %v", err)
+	}
+	d.edited = false
+	if err := h.deleteArchivedTicket(ctx, s, i, "stale"); err == nil || d.deletes.Load() != 0 {
+		t.Fatalf("stale confirmation must block deletion: %v", err)
+	}
+	d.adminRevoked = true
+	if err := h.deleteArchivedTicket(ctx, s, i, digest); !errors.Is(err, errTicketCloserRevoked) || d.deletes.Load() != 0 {
+		t.Fatalf("an administrator revoked after confirmation must not delete: %v", err)
+	}
+	d.adminRevoked = false
+	if err := h.deleteArchivedTicket(ctx, s, i, digest); err != nil || d.deletes.Load() != 1 {
+		t.Fatalf("expected one confirmed deletion: %v", err)
 	}
 }
 
@@ -267,5 +515,40 @@ func TestNoArchiveRequiresOptInAndFreshConfirmation(t *testing.T) {
 	ticket, err := h.Store.GetTicket(ctx, "c")
 	if err != nil || ticket.Status != "closed" || d.deletes.Load() != 1 || d.sends.Load() != 0 {
 		t.Fatal(ticket, err)
+	}
+}
+
+func TestNoArchiveDeletionRecoversSQLiteFailureAfterRestart(t *testing.T) {
+	d := &ticketDiscord{roomMissingAfterDelete: true}
+	h, s, path := ticketFixture(t, d)
+	ctx := t.Context()
+	if err := h.Store.SetTicketPolicy(ctx, "g", false); err != nil {
+		t.Fatal(err)
+	}
+	blockClosedStatus(t, h)
+	i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{GuildID: "g", ChannelID: "c", Member: &discordgo.Member{User: &discordgo.User{ID: "owner"}}}}
+	if err := h.deleteWithoutArchive(ctx, s, i); err == nil || d.deletes.Load() != 1 {
+		t.Fatalf("expected Discord deletion before SQLite failure: %v", err)
+	}
+	if _, err := h.Store.SQL().Exec(`DROP TRIGGER block_closed_status`); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err := storage.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	h.Store = st
+	m := New(h.Dependencies)
+	if err := m.Start(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	m.Stop()
+	row, err := st.GetTicket(ctx, "c")
+	if err != nil || row.Status != "closed" || d.deletes.Load() != 1 {
+		t.Fatalf("startup must reconcile without another DELETE: %+v %v", row, err)
 	}
 }

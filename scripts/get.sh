@@ -7,8 +7,18 @@ set -euo pipefail
 repo=BuKeMod/discord-bot-go
 api=https://github.com/$repo
 mode=install
-if [[ ${1:-} == --update ]]; then mode=update; shift; fi
-[[ $# == 0 ]] || { echo 'Usage: get.sh [--update]' >&2; exit 2; }
+require_provenance=false
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --update) mode=update ;;
+    --require-provenance) require_provenance=true ;;
+    *) echo 'Usage: get.sh [--update] [--require-provenance]' >&2; exit 2 ;;
+  esac
+  shift
+done
+if "$require_provenance"; then
+  command -v gh >/dev/null || { echo 'GitHub CLI is required to verify release provenance.' >&2; exit 1; }
+fi
 command -v curl >/dev/null || { echo 'curl is required.' >&2; exit 1; }
 command -v tar >/dev/null || { echo 'tar is required.' >&2; exit 1; }
 command -v sha256sum >/dev/null || { echo 'sha256sum is required.' >&2; exit 1; }
@@ -35,6 +45,13 @@ curl --proto =https --proto-redir =https -fsSL "$base/SHA256SUMS" -o "$work/SHA2
 mapfile -t checksum_lines < <(awk -v file="$archive" 'NF==2 && $2==file && $1~/^[0-9a-f]+$/ && length($1)==64 {print $1 "  " file}' "$work/SHA256SUMS")
 [[ ${#checksum_lines[@]} == 1 ]] || { echo "SHA256SUMS must contain exactly one checksum for $archive." >&2; exit 1; }
 (cd "$work" && printf '%s\n' "${checksum_lines[0]}" | sha256sum -c --status)
+if "$require_provenance"; then
+  commit=$(gh api --hostname github.com "repos/$repo/commits/refs/tags/$tag" --jq .sha)
+  [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo 'Could not resolve the release tag commit.' >&2; exit 1; }
+  gh attestation verify "$work/$archive" --hostname github.com --repo "$repo" \
+    --signer-workflow "$repo/.github/workflows/ci.yml" \
+    --source-ref "refs/tags/$tag" --source-digest "$commit" --deny-self-hosted-runners
+fi
 
 mkdir "$work/package"
 tar -xzf "$work/$archive" -C "$work/package"

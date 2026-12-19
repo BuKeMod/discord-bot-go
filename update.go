@@ -65,11 +65,13 @@ func desktopUpgrade(ctx context.Context, args []string, dir, exe string) error {
 	var candidate string
 	switch {
 	case len(args) == 1:
-		candidate, err = upgrade.Fetch(ctx, &http.Client{Timeout: 2 * time.Minute}, "https://github.com/BuKeMod/discord-bot-go", releaseVersion, stage)
+		candidate, err = upgrade.Fetch(ctx, &http.Client{Timeout: 2 * time.Minute}, upgrade.OfficialReleaseURL, releaseVersion, stage)
+	case len(args) == 2 && args[1] == "--require-provenance":
+		candidate, err = upgrade.FetchWithProvenance(ctx, &http.Client{Timeout: 2 * time.Minute}, releaseVersion, stage)
 	case len(args) == 3:
 		candidate, err = upgrade.Verify(ctx, args[1], args[2], releaseVersion, stage)
 	default:
-		return errors.New("usage: update [BINARY SHA256SUMS]")
+		return errors.New("usage: update [--require-provenance | BINARY SHA256SUMS]")
 	}
 	if err != nil {
 		return err

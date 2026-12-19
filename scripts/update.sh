@@ -106,16 +106,27 @@ restore_database() {
 
 replace_binary() {
   # The CLI invoking rollback can still be running from this inode.
-  sudo cp -p "$1" "$backup/next-binary" && sudo mv "$backup/next-binary" "$live_binary"
+  sudo install -o root -g root -m 755 "$1" "$backup/next-binary" && sudo mv "$backup/next-binary" "$live_binary"
 }
 
 check_readiness() {
   sudo systemctl is-active --quiet discord-bot || return 1
   # A config-only upgrade may still run the v1.0.0 service.
   if sudo grep -q '^ExecStart=.* -serve-health$' "$live_unit"; then
-    sudo "$live_binary" -health
+    sudo -u discord-bot -- "$live_binary" -health
   fi
 }
+
+check_candidate() (
+  # Keep the backup directory private and expose only this preflight copy.
+  local check_dir
+  check_dir=$(sudo mktemp -d "$app_dir/.verify.XXXXXX")
+  trap 'sudo rm -f "$check_dir/discord-bot" "$check_dir/config"; sudo rmdir "$check_dir"' EXIT
+  sudo install -d -o root -g discord-bot -m 0710 "$check_dir"
+  sudo install -o root -g root -m 755 "$1" "$check_dir/discord-bot"
+  sudo install -o root -g discord-bot -m 640 "$2" "$check_dir/config"
+  sudo -u discord-bot -- "$check_dir/discord-bot" -check -env-file "$check_dir/config"
+)
 
 cleanup() {
   status=$?
@@ -176,9 +187,9 @@ if [[ -n "$binary" ]]; then
   verifier="$backup/next-binary"
 fi
 if "$rollback"; then
-  sudo "$rollback_dir/binary" -check -env-file "$rollback_dir/config"
+  check_candidate "$rollback_dir/binary" "$rollback_dir/config"
 else
-  sudo "$verifier" -check -env-file "$verify_config"
+  check_candidate "$verifier" "$verify_config"
 fi
 
 if sudo systemctl is-active --quiet discord-bot; then

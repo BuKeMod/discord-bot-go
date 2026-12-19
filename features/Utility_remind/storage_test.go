@@ -95,6 +95,46 @@ func TestQuotaAndDue(t *testing.T) {
 		}
 	}
 }
+
+func TestCompletedHistoryDoesNotFillGuildQuota(t *testing.T) {
+	r, s := openRepo(t, filepath.Join(t.TempDir(), "jobs.db"))
+	defer s.Close()
+	ctx := t.Context()
+	if _, err := r.db.ExecContext(ctx, `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<1000)
+		INSERT INTO utility_remind_jobs(id,guild,user,message,due,next_attempt,status)
+		SELECT 'old-'||n,'g','old-'||n,'',0,0,'failed' FROM seq`); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.add(ctx, job{ID: "new", Guild: "g", User: "new", Due: 100}); err != nil {
+		t.Fatal("history used active guild quota", err)
+	}
+	if _, err := r.db.ExecContext(ctx, `UPDATE utility_remind_jobs SET status='pending' WHERE id<>'new'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.add(ctx, job{ID: "over-limit", Guild: "g", User: "over-limit", Due: 100}); !errors.Is(err, errLimit) {
+		t.Fatal("active guild quota not enforced", err)
+	}
+}
+
+func TestExpiredLegacyDeliveryIsNotSentAgain(t *testing.T) {
+	r, s := openRepo(t, filepath.Join(t.TempDir(), "jobs.db"))
+	defer s.Close()
+	ctx := t.Context()
+	if err := r.add(ctx, job{ID: "old", Guild: "g", User: "u", Due: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.db.ExecContext(ctx, `UPDATE utility_remind_jobs SET status='processing',lease_until=160`); err != nil {
+		t.Fatal(err)
+	}
+	j, err := r.claim(ctx, "g", 161)
+	if err != nil || j != nil {
+		t.Fatalf("possibly delivered legacy reminder was reclaimed: %+v, %v", j, err)
+	}
+	jobs, err := r.list(ctx, "g", "u")
+	if err != nil || len(jobs) != 1 || jobs[0].Status != "delivery_unknown" {
+		t.Fatalf("expected uncertain delivery history: %+v, %v", jobs, err)
+	}
+}
 func TestRestrictedReminderDoesNotBlockAnotherGuild(t *testing.T) {
 	r, s := openRepo(t, filepath.Join(t.TempDir(), "jobs.db"))
 	defer s.Close()

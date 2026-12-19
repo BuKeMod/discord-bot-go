@@ -18,6 +18,15 @@ type activeUser struct {
 	userID    string
 	channelID string
 	joinedAt  time.Time
+	countedAt time.Time
+}
+
+func (u activeUser) uncounted(now time.Time) int64 {
+	from := u.countedAt
+	if from.IsZero() {
+		from = u.joinedAt
+	}
+	return int64(now.Sub(from) / time.Second)
 }
 
 type module struct {
@@ -58,7 +67,9 @@ func New(d feature.Dependencies) feature.Module {
 						select {
 						case <-ctx.Done():
 							return
-						case <-ticker.C:
+						case now := <-ticker.C:
+							m.syncVoiceState(ctx, s, now)
+							m.checkpointActive(now)
 							m.retryPending()
 						}
 					}
@@ -138,9 +149,9 @@ func (m *module) onVoiceStateUpdate(s *discordgo.Session, e *discordgo.VoiceStat
 	key := guildID + ":" + userID
 
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	old, hadOld := m.active[key]
 	if hadOld && old.channelID == newChannelID {
-		m.mu.Unlock()
 		return
 	}
 	// A move or disconnect ends the known interval even when SQLite cannot
@@ -150,10 +161,81 @@ func (m *module) onVoiceStateUpdate(s *discordgo.Session, e *discordgo.VoiceStat
 	} else {
 		delete(m.active, key)
 	}
-	m.mu.Unlock()
-
 	if hadOld {
-		_ = m.saveDuration(guildID, userID, int64(now.Sub(old.joinedAt).Seconds()), now.Unix())
+		_ = m.saveDuration(guildID, userID, old.uncounted(now), now.Unix())
+	}
+}
+
+func (m *module) checkpointActive(now time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key, session := range m.active {
+		seconds := session.uncounted(now)
+		if seconds <= 0 {
+			continue
+		}
+		if session.countedAt.IsZero() {
+			session.countedAt = session.joinedAt
+		}
+		session.countedAt = session.countedAt.Add(time.Duration(seconds) * time.Second)
+		// saveDuration holds unsuccessful deltas in pending. Move the boundary
+		// even on a write failure so retry or disconnect never counts it twice.
+		_ = m.saveDuration(session.guildID, session.userID, seconds, now.Unix())
+		m.active[key] = session
+	}
+}
+
+func (m *module) syncVoiceState(ctx context.Context, s *discordgo.Session, now time.Time) {
+	if s == nil || s.State == nil {
+		return
+	}
+	s.RLock()
+	ready := s.DataReady
+	s.RUnlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !ready {
+		// Rejoin from a newly observed state after a gateway outage. The last
+		// durable checkpoint still represents time we had already observed.
+		clear(m.active)
+		return
+	}
+	s.State.RLock()
+	var observations []activeUser
+	observedGuilds := make(map[string]bool, len(s.State.Guilds))
+	for _, guild := range s.State.Guilds {
+		if guild == nil || guild.Unavailable {
+			continue
+		}
+		observedGuilds[guild.ID] = true
+		for _, state := range guild.VoiceStates {
+			if state != nil && state.UserID != "" && state.ChannelID != "" && (state.GuildID == "" || state.GuildID == guild.ID) {
+				observations = append(observations, activeUser{guildID: guild.ID, userID: state.UserID, channelID: state.ChannelID, joinedAt: now})
+			}
+		}
+	}
+	s.State.RUnlock()
+	unknownPolicy := make(map[string]bool)
+	for guild := range observedGuilds {
+		enabled, err := m.Store.ModuleEnabled(ctx, guild, "voice")
+		observedGuilds[guild] = enabled
+		unknownPolicy[guild] = err != nil
+	}
+	seen := make(map[string]activeUser, len(observations))
+	for _, session := range observations {
+		if observedGuilds[session.guildID] {
+			seen[session.guildID+":"+session.userID] = session
+		}
+	}
+	for key, old := range m.active {
+		if current, ok := seen[key]; (!ok || current.channelID != old.channelID) && !unknownPolicy[old.guildID] {
+			delete(m.active, key)
+		}
+	}
+	for key, current := range seen {
+		if _, ok := m.active[key]; !ok {
+			m.active[key] = current
+		}
 	}
 }
 
@@ -207,17 +289,13 @@ func (m *module) flushAll() {
 
 func (m *module) flushGuild(guild string) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	now := time.Now()
-	var sessions []activeUser
 	for key, session := range m.active {
 		if guild == "" || session.guildID == guild {
-			sessions = append(sessions, session)
 			delete(m.active, key)
+			_ = m.saveDuration(session.guildID, session.userID, session.uncounted(now), now.Unix())
 		}
-	}
-	m.mu.Unlock()
-	for _, session := range sessions {
-		_ = m.saveDuration(session.guildID, session.userID, int64(now.Sub(session.joinedAt).Seconds()), now.Unix())
 	}
 }
 
@@ -237,20 +315,10 @@ func (m *module) showActivity(ctx context.Context, s *discordgo.Session, i *disc
 	targetID := featureutil.UserID(i)
 	guildID := i.GuildID
 
-	var dbSeconds, lastActive int64
-	err := m.Store.SQL().QueryRowContext(ctx, "SELECT total_seconds, last_active FROM voice_activity WHERE guild=? AND user=?", guildID, targetID).Scan(&dbSeconds, &lastActive)
-	if err != nil && err != sql.ErrNoRows {
+	dbSeconds, lastActive, currentSessionDuration, isCurrentlyInVoice, err := m.activityTotals(ctx, guildID, targetID)
+	if err != nil {
 		return "", err
 	}
-
-	m.mu.Lock()
-	activeSess, isCurrentlyInVoice := m.active[guildID+":"+targetID]
-	var currentSessionDuration time.Duration
-	if isCurrentlyInVoice {
-		currentSessionDuration = time.Since(activeSess.joinedAt)
-		dbSeconds += int64(currentSessionDuration.Seconds())
-	}
-	m.mu.Unlock()
 
 	totalText := formatSeconds(dbSeconds)
 
@@ -286,6 +354,25 @@ func (m *module) showActivity(ctx context.Context, s *discordgo.Session, i *disc
 
 	feature.SetEmbed(ctx, embed)
 	return "", nil
+}
+
+func (m *module) activityTotals(ctx context.Context, guild, user string) (total, lastActive int64, duration time.Duration, active bool, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	err = m.Store.SQL().QueryRowContext(ctx, "SELECT total_seconds,last_active FROM voice_activity WHERE guild=? AND user=?", guild, user).Scan(&total, &lastActive)
+	if err != nil && err != sql.ErrNoRows {
+		return 0, 0, 0, false, err
+	}
+	key := guild + ":" + user
+	total += m.pending[key].seconds
+	if session, ok := m.active[key]; ok {
+		now := time.Now()
+		total += max(0, session.uncounted(now))
+		duration, active = now.Sub(session.joinedAt), true
+	}
+	return total, lastActive, duration, active, nil
 }
 
 func (m *module) showLeaderboard(ctx context.Context, guildID string) (string, error) {

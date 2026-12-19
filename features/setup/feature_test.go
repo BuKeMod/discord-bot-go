@@ -190,19 +190,18 @@ func componentInteraction(id, guild, user string, permissions int64, values []st
 	}}
 }
 
-func TestTicketDestinationShowsActualFallback(t *testing.T) {
+func TestTicketDestinationShowsDedicatedChannelOrOwnerDM(t *testing.T) {
 	for _, tc := range []struct {
-		logs     map[string]string
-		target   string
-		fallback bool
+		logs   map[string]string
+		target string
 	}{
-		{nil, "DM", false},
-		{map[string]string{"all": "3"}, "<#3>", true},
-		{map[string]string{"mod": "2", "all": "3"}, "<#2>", true},
-		{map[string]string{"ticket": "1", "mod": "2", "all": "3"}, "<#1>", false},
+		{nil, "DM"},
+		{map[string]string{"all": "3"}, "DM"},
+		{map[string]string{"mod": "2", "all": "3"}, "DM"},
+		{map[string]string{"ticket": "1", "mod": "2", "all": "3"}, "<#1>"},
 	} {
 		got := ticketDestination(tc.logs)
-		if !strings.Contains(got, tc.target) || strings.Contains(got, "ห้องสำรอง") != tc.fallback {
+		if !strings.Contains(got, tc.target) {
 			t.Fatal(got)
 		}
 	}

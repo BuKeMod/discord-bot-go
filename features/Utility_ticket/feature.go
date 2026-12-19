@@ -3,8 +3,8 @@ package utility_ticket
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
-	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"personal-discord-bot/internal/feature"
@@ -13,10 +13,12 @@ import (
 
 type handler struct {
 	feature.Dependencies
-	active    sync.Map
-	creating  sync.Map
-	workers   sync.WaitGroup
-	lifecycle context.Context
+	active           sync.Map
+	creating         sync.Map
+	workers          sync.WaitGroup
+	lifecycle        context.Context
+	archiveSlotsOnce sync.Once
+	archiveSlots     chan struct{}
 }
 
 func New(d feature.Dependencies) feature.Module {
@@ -39,7 +41,7 @@ func New(d feature.Dependencies) feature.Module {
 					Description:              "ระบบ Ticket สำหรับเปิดห้องช่วยเหลือสมาชิก",
 					DefaultMemberPermissions: &adminPerm,
 					Options: []*discordgo.ApplicationCommandOption{
-						feature.Action("panel", "close"),
+						feature.Action("panel", "close", "delete_archived"),
 						{
 							Type:         discordgo.ApplicationCommandOptionChannel,
 							Name:         "channel",
@@ -160,6 +162,8 @@ func (h *handler) executeCommand(ctx context.Context, s *discordgo.Session, i *d
 	case "close":
 		reason := featureutil.String(i, "reason", "ไม่ระบุเหตุผล")
 		return h.startTicketClose(ctx, s, i, reason)
+	case "delete_archived":
+		return h.prepareArchiveDeletion(ctx, i)
 
 	default:
 		return "Action ไม่ถูกต้อง", nil
@@ -168,6 +172,17 @@ func (h *handler) executeCommand(ctx context.Context, s *discordgo.Session, i *d
 
 func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) (bool, error) {
 	customID := i.MessageComponentData().CustomID
+	if digest, ok := strings.CutPrefix(customID, "ticket_delete_archived:"); ok {
+		if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseDeferredMessageUpdate}); err != nil {
+			return true, err
+		}
+		if err := h.deleteArchivedTicket(ctx, s, i, digest); err != nil {
+			msg := "ลบห้องไม่ได้ โปรดตรวจสิทธิ์และประวัติ หากข้อความเปลี่ยนให้ผู้ดูแลใช้ /ticket action:close เพื่อบันทึกประวัติใหม่ก่อนยืนยันลบ"
+			_, err = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Content: &msg, Components: &[]discordgo.MessageComponent{}})
+			return true, err
+		}
+		return true, nil
+	}
 
 	switch customID {
 	case "ticket_create":
@@ -175,7 +190,7 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 		return true, nil
 
 	case "ticket_close":
-		if denial, err := h.checkCloser(ctx, i); err != nil || denial != "" {
+		if denial, err := h.checkCloser(ctx, s, i); err != nil || denial != "" {
 			if err != nil {
 				denial = "ตรวจสอบ Ticket ไม่สำเร็จ โปรดลองอีกครั้ง"
 			}
@@ -183,7 +198,7 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 			return true, nil
 		}
 		confirmID := "ticket_close_confirm"
-		description := "ระบบจะลบห้องเมื่อบันทึกประวัติสำเร็จ ยืนยันปิด Ticket นี้หรือไม่?"
+		description := "ระบบจะเก็บห้องไว้หลังบันทึกประวัติ ยืนยันปิด Ticket นี้หรือไม่?"
 		if h.Store.IsModuleEnabled(ctx, i.GuildID, "ticket_no_archive") {
 			confirmID = "ticket_close_no_archive"
 			description = "ห้องนี้จะถูกลบถาวรโดยไม่บันทึกประวัติ ยืนยันลบห้องหรือไม่?"
@@ -277,7 +292,32 @@ func (h *handler) createTicket(ctx context.Context, s *discordgo.Session, i *dis
 		ticketCreateFailure(s, i, "ตรวจสอบ Ticket เดิมไม่ได้ กรุณาลองอีกครั้ง")
 		return
 	}
+	opening, err := h.findTicketOpening(ctx, guildID, userID)
+	if err != nil {
+		ticketCreateFailure(s, i, "ตรวจสอบงานเปิด Ticket ไม่สำเร็จ กรุณาลองอีกครั้ง")
+		return
+	}
 	if existingCh != "" {
+		ch, lookupErr := s.Channel(existingCh, discordgo.WithContext(ctx))
+		if unknownChannel(lookupErr) {
+			if err := h.markClosed(ctx, existingCh); err != nil {
+				ticketCreateFailure(s, i, "อัปเดตสถานะ Ticket เดิมไม่สำเร็จ กรุณาลองอีกครั้ง")
+				return
+			}
+			existingCh = ""
+			if opening != nil {
+				if err := h.discardTicketOpening(ctx, guildID, userID, opening); err != nil {
+					ticketCreateFailure(s, i, "อัปเดตสถานะ Ticket เดิมไม่สำเร็จ กรุณาลองอีกครั้ง")
+					return
+				}
+				opening = nil
+			}
+		} else if lookupErr != nil || !ticketTextChannel(ch, existingCh, guildID) {
+			ticketCreateFailure(s, i, "ตรวจสอบห้อง Ticket เดิมไม่ได้ กรุณาลองอีกครั้ง")
+			return
+		}
+	}
+	if existingCh != "" && opening == nil {
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
@@ -303,11 +343,18 @@ func (h *handler) createTicket(ctx context.Context, s *discordgo.Session, i *dis
 		ticketCreateFailure(s, i, "ให้ผู้ดูแลเปลี่ยนยศทีมงานจาก @everyone ก่อนเปิด Ticket")
 		return
 	}
-	ticketNum, err := h.Store.NextTicketNumber(ctx, guildID)
-	if err != nil {
-		ticketCreateFailure(s, i, "ออกเลข Ticket ไม่สำเร็จ กรุณาลองอีกครั้ง")
+	if opening == nil {
+		opening, err = h.reserveTicketOpening(ctx, guildID, userID)
+		if err != nil {
+			ticketCreateFailure(s, i, "ออกเลข Ticket ไม่สำเร็จ กรุณาลองอีกครั้ง")
+			return
+		}
+	}
+	if existingCh != "" {
+		h.finishOpening(ctx, s, i, existingCh, opening, cfg.SupportRole)
 		return
 	}
+	ticketNum := opening.number
 
 	channelName := fmt.Sprintf("ticket-%04d", ticketNum)
 
@@ -345,7 +392,7 @@ func (h *handler) createTicket(ctx context.Context, s *discordgo.Session, i *dis
 		PermissionOverwrites: overwrites,
 	}
 
-	ch, err := s.GuildChannelCreateComplex(guildID, data, discordgo.WithContext(ctx))
+	ch, err := h.provisionTicketRoom(ctx, s, guildID, userID, opening, data)
 	if err != nil {
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -353,7 +400,7 @@ func (h *handler) createTicket(ctx context.Context, s *discordgo.Session, i *dis
 				Embeds: []*discordgo.MessageEmbed{
 					{
 						Title:       "❌ เกิดข้อผิดพลาด",
-						Description: "สร้างห้อง Ticket ไม่สำเร็จ กรุณาตรวจสอบสิทธิ์บอท",
+						Description: "ยังเปิดห้อง Ticket ไม่สำเร็จ กรุณาตรวจสิทธิ์บอทหรือลองอีกครั้ง",
 						Color:       0xED4245,
 					},
 				},
@@ -363,24 +410,43 @@ func (h *handler) createTicket(ctx context.Context, s *discordgo.Session, i *dis
 		return
 	}
 
-	if err := h.Store.CreateTicket(ctx, ch.ID, guildID, userID, ticketNum, time.Now().Unix()); err != nil {
-		ticketCreateFailure(s, i, fmt.Sprintf("สร้างห้อง <#%s> แล้ว แต่บันทึก Ticket ไม่สำเร็จ กรุณาแจ้งผู้ดูแล", ch.ID))
+	if err := h.Store.CreateTicket(ctx, ch.ID, guildID, userID, ticketNum, opening.created); err != nil {
+		ticketCreateFailure(s, i, fmt.Sprintf("สร้างห้อง <#%s> แล้ว แต่บันทึก Ticket ไม่สำเร็จ กรุณากดเปิด Ticket อีกครั้งเพื่อใช้ห้องเดิม", ch.ID))
 		return
 	}
+	h.finishOpening(ctx, s, i, ch.ID, opening, cfg.SupportRole)
+}
 
+func (h *handler) finishOpening(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate, channel string, opening *ticketOpening, supportRole string) {
+	userID := i.Member.User.ID
+	if opening.welcomeStarted {
+		found, err := h.ticketWelcomeFound(ctx, s, channel)
+		if err != nil {
+			ticketCreateFailure(s, i, "ตรวจสอบปุ่มปิด Ticket ไม่สำเร็จ กรุณาลองอีกครั้ง")
+			return
+		}
+		if found {
+			h.completeOpening(ctx, s, i, channel, opening)
+			return
+		}
+	}
+	if _, err := h.Store.SQL().ExecContext(ctx, `UPDATE ticket_openings SET welcome_started=1 WHERE guild=? AND owner_id=? AND ticket_num=?`, i.GuildID, userID, opening.number); err != nil {
+		ticketCreateFailure(s, i, "บันทึกสถานะปุ่มปิด Ticket ไม่สำเร็จ กรุณาลองอีกครั้ง")
+		return
+	}
 	// Send initial message in ticket channel
 	mentionText := fmt.Sprintf("<@%s>", userID)
-	if cfg.SupportRole != "" {
-		mentionText += fmt.Sprintf(" <@&%s>", cfg.SupportRole)
+	if supportRole != "" {
+		mentionText += fmt.Sprintf(" <@&%s>", supportRole)
 	}
 
 	ticketEmbed := &discordgo.MessageEmbed{
-		Title:       fmt.Sprintf("🎫 Ticket #%04d", ticketNum),
+		Title:       fmt.Sprintf("🎫 Ticket #%04d", opening.number),
 		Description: fmt.Sprintf("สวัสดี <@%s> ขอบคุณที่ติดต่อเรา กรุณาแจ้งรายละเอียดหรือคำถามที่คุณต้องการความช่วยเหลือ ทีมงานจะเข้ามาตอบกลับโดยเร็วที่สุดครับ", userID),
 		Color:       0x5865F2,
 		Fields: []*discordgo.MessageEmbedField{
 			{Name: "ผู้เปิด Ticket", Value: fmt.Sprintf("<@%s>", userID), Inline: true},
-			{Name: "เวลาที่เปิด", Value: fmt.Sprintf("<t:%d:F>", time.Now().Unix()), Inline: true},
+			{Name: "เวลาที่เปิด", Value: fmt.Sprintf("<t:%d:F>", opening.created), Inline: true},
 		},
 	}
 
@@ -390,28 +456,35 @@ func (h *handler) createTicket(ctx context.Context, s *discordgo.Session, i *dis
 		CustomID: "ticket_close",
 	}
 
-	_, err = s.ChannelMessageSendComplex(ch.ID, &discordgo.MessageSend{
+	msg, err := s.ChannelMessageSendComplex(channel, &discordgo.MessageSend{
 		Content:         mentionText,
-		AllowedMentions: &discordgo.MessageAllowedMentions{Users: []string{userID}, Roles: allowedSupportRoles(cfg.SupportRole)},
+		AllowedMentions: &discordgo.MessageAllowedMentions{Users: []string{userID}, Roles: allowedSupportRoles(supportRole)},
 		Embeds:          []*discordgo.MessageEmbed{ticketEmbed},
 		Components: []discordgo.MessageComponent{
 			discordgo.ActionsRow{
 				Components: []discordgo.MessageComponent{closeBtn},
 			},
 		},
-	}, discordgo.WithContext(ctx))
-	if err != nil {
-		ticketCreateFailure(s, i, fmt.Sprintf("เปิด Ticket ที่ <#%s> แล้ว แต่ส่งปุ่มปิดไม่ได้ กรุณาแจ้งผู้ดูแล", ch.ID))
+	}, discordgo.WithContext(ctx), discordgo.WithRestRetries(0))
+	if err != nil || msg == nil || msg.ID == "" {
+		ticketCreateFailure(s, i, fmt.Sprintf("เปิด Ticket ที่ <#%s> แล้ว แต่ส่งปุ่มปิดไม่ได้ กรุณากดเปิด Ticket อีกครั้ง", channel))
 		return
 	}
+	h.completeOpening(ctx, s, i, channel, opening)
+}
 
+func (h *handler) completeOpening(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate, channel string, opening *ticketOpening) {
+	if err := h.discardTicketOpening(ctx, i.GuildID, i.Member.User.ID, opening); err != nil {
+		ticketCreateFailure(s, i, fmt.Sprintf("เปิด Ticket ที่ <#%s> แล้ว แต่บันทึกสถานะปุ่มปิดไม่ได้", channel))
+		return
+	}
 	_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
 			Embeds: []*discordgo.MessageEmbed{
 				{
 					Title:       "✅ สร้าง Ticket สำเร็จ",
-					Description: fmt.Sprintf("สร้างห้อง Ticket ของคุณเรียบร้อยแล้ว: <#%s>", ch.ID),
+					Description: fmt.Sprintf("สร้างห้อง Ticket ของคุณเรียบร้อยแล้ว: <#%s>", channel),
 					Color:       0x57F287,
 				},
 			},

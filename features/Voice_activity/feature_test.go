@@ -143,6 +143,40 @@ func TestShutdownFlushesActiveSessions(t *testing.T) {
 	}
 }
 
+func TestCheckpointSurvivesRestartAndDoesNotDoubleCountAfterFailedWrite(t *testing.T) {
+	m, s := voiceModule(t)
+	start := time.Now()
+	m.active["g:u"] = activeUser{guildID: "g", userID: "u", channelID: "room", joinedAt: start}
+	m.checkpointActive(start.Add(15 * time.Second))
+	if got := storedSeconds(t, s, "g", "u"); got != 15 {
+		t.Fatal(got)
+	}
+	if _, err := s.SQL().Exec(`CREATE TRIGGER fail_checkpoint BEFORE UPDATE ON voice_activity BEGIN SELECT RAISE(ABORT,'fixture'); END`); err != nil {
+		t.Fatal(err)
+	}
+	m.checkpointActive(start.Add(30 * time.Second))
+	if _, err := s.SQL().Exec(`DROP TRIGGER fail_checkpoint`); err != nil {
+		t.Fatal(err)
+	}
+	m.checkpointActive(start.Add(45 * time.Second))
+	m.retryPending()
+	if got := storedSeconds(t, s, "g", "u"); got != 45 {
+		t.Fatalf("checkpoint was lost or counted twice: %d", got)
+	}
+	// The process stops without calling flush; a fresh module resumes from a live observation only.
+	restarted := &module{Dependencies: structDependencies(s), active: map[string]activeUser{}, pending: map[string]pendingDuration{}}
+	session, _ := discordgo.New("Bot test")
+	session.DataReady = true
+	if err := session.State.GuildAdd(&discordgo.Guild{ID: "g", VoiceStates: []*discordgo.VoiceState{{GuildID: "g", UserID: "u", ChannelID: "room"}}}); err != nil {
+		t.Fatal(err)
+	}
+	restarted.syncVoiceState(t.Context(), session, start.Add(100*time.Second))
+	restarted.checkpointActive(start.Add(115 * time.Second))
+	if got := storedSeconds(t, s, "g", "u"); got != 60 {
+		t.Fatalf("recovery counted time while offline: %d", got)
+	}
+}
+
 func TestReadFailureEndsKnownIntervalWithoutStartingAnother(t *testing.T) {
 	for _, next := range []string{"", "other"} {
 		t.Run("channel="+next, func(t *testing.T) {

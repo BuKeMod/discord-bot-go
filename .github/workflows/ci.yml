@@ -13,21 +13,25 @@ jobs:
     timeout-minutes: 30
     outputs:
       version: ${{ steps.version.outputs.version }}
+      source_commit: ${{ steps.version.outputs.source_commit }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
       - name: Choose package version
         id: version
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           version=dev
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             version=$GITHUB_REF_NAME
-            [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            source_commit=$(bash scripts/check_release_ref.sh "$version" "$DEFAULT_BRANCH")
+            echo "source_commit=$source_commit" >> "$GITHUB_OUTPUT"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: go run ./cmd/featuregen -check
@@ -37,6 +41,7 @@ jobs:
       - run: go test -race ./...
       - run: bash scripts/deploy_test.sh
       - run: bash scripts/get_test.sh
+      - run: bash scripts/check_release_ref_test.sh
       - name: Package and test all six archives
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -50,21 +55,39 @@ jobs:
           HOST_TYPE: ${{ runner.environment }}
           VERSION: ${{ steps.version.outputs.version }}
         run: bash scripts/systemd_test.sh "bin/releases/$VERSION/discord-bot-$VERSION-linux-amd64.tar.gz"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: packages
           path: bin/releases/${{ steps.version.outputs.version }}/
           if-no-files-found: error
           retention-days: 7
 
-  draft:
+  attest:
     needs: verify
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packages
+          path: packages
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: 'packages/*'
+
+  draft:
+    needs: [verify, attest]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      attestations: read
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: packages
           path: packages
@@ -72,8 +95,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.verify.outputs.version }}
+          SOURCE_COMMIT: ${{ needs.verify.outputs.source_commit }}
         run: |
           (cd packages && sha256sum --check SHA256SUMS)
+          for artifact in packages/*; do
+            gh attestation verify "$artifact" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml" \
+              --source-ref "$GITHUB_REF" --source-digest "$SOURCE_COMMIT" --deny-self-hosted-runners
+          done
           cat > notes.md <<'NOTES'
           เลือกไฟล์เดี่ยวให้ตรงกับระบบและ CPU หรือใช้ ZIP / tar.gz เพื่ออ่านคู่มือออฟไลน์
           เปิดโปรแกรม กรอก Bot Token แล้วลอง `/ping` และ `/setup` ใช้ `/repair` เมื่อห้องหรือยศเดิมถูกลบ
@@ -81,12 +110,17 @@ jobs:
           ### อัปเกรดจาก v1.0.0
           - หยุดบอท เก็บโปรแกรมเดิมและสำรอง .env กับฐาน SQLite รวมถึงไฟล์ WAL ก่อนเสมอ
           - เปิดรุ่นใหม่จากโฟลเดอร์เดิม เลือกชุดข้อมูลเดิม ตรวจ `-check` และทดสอบปุ่ม Ticket เดิม
-          - บน Ubuntu service ให้แตกแพ็กเกจใหม่แล้วรัน `bash scripts/update.sh --binary bin/discord-bot-linux-amd64` เปลี่ยนเป็น arm64 ตามเครื่อง ตรวจด้วย `sudo discord-bot -health`
+          - บน Ubuntu service ให้แตกแพ็กเกจใหม่แล้วรัน `bash scripts/update.sh --binary bin/discord-bot-linux-amd64` เปลี่ยนเป็น arm64 ตามเครื่อง ตรวจด้วย `discord-bot -health`
 
           ### ย้อนรุ่น
           - หากเปลี่ยนไฟล์เอง ให้หยุดบอท เก็บข้อมูลล่าสุดแยกไว้ แล้วคืนโปรแกรม .env และฐานจากชุดสำรองเดียวกัน
           - หากใช้ตัวอัปเดตที่เก็บ snapshot แล้ว ให้ใช้ `rollback --yes` หรือ `sudo discord-bot rollback --yes` สำหรับ service ข้อมูลใหม่หลังเวลาสำรองจะถูกแทนที่
           - ดูรายละเอียดใน docs/maintenance.md ในแพ็กเกจ
           NOTES
+          current_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$VERSION" --jq .sha)
+          if [[ "$current_commit" != "$SOURCE_COMMIT" ]]; then
+            echo "Release tag $VERSION changed after validation." >&2
+            exit 1
+          fi
           gh release create "$VERSION" packages/* --repo "$GITHUB_REPOSITORY" \
             --verify-tag --draft --title "Discord Bot $VERSION" --generate-notes --notes-file notes.md

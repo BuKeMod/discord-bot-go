@@ -181,6 +181,8 @@ func launch(ctx context.Context, args []string) error {
 		params := []string{"/opt/discord-bot/get.sh", "--update"}
 		if command == "rollback" {
 			params = []string{"/opt/discord-bot/scripts/update.sh", "--rollback", "--yes"}
+		} else if len(args) == 2 && args[1] == "--require-provenance" {
+			params = append(params, "--require-provenance")
 		} else if len(args) != 1 {
 			return errors.New("offline systemd updates use scripts/update.sh --binary PATH")
 		}

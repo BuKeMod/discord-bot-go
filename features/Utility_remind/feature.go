@@ -95,7 +95,7 @@ func (w *service) execute(ctx context.Context, s *discordgo.Session, i *discordg
 		}
 		lines := []string{}
 		for _, j := range jobs {
-			status := map[string]string{"pending": "รอส่ง", "processing": "กำลังส่ง", "failed": "ส่งไม่สำเร็จ"}[j.Status]
+			status := map[string]string{"pending": "รอส่ง", "processing": "กำลังส่ง", "preparing": "กำลังส่ง", "sending": "กำลังส่ง", "failed": "ส่งไม่สำเร็จ", "delivery_unknown": "ยืนยันผลส่งไม่ได้"}[j.Status]
 			lines = append(lines, fmt.Sprintf("`%s` <t:%d:R> %s\n%s", j.ID, j.Due, status, u.Clip(j.Message, 16)))
 		}
 		return u.Clip(strings.Join(lines, "\n"), 1950), nil

@@ -1,7 +1,9 @@
 package upgrade
 
 import (
+	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,8 +16,76 @@ import (
 // A staged copy of this test executable stands in for a release on the native OS.
 func init() {
 	if v := os.Getenv("DISCORD_UPGRADE_TEST_VERSION"); v != "" && len(os.Args) == 2 && os.Args[1] == "-version" {
+		if marker := os.Getenv("DISCORD_UPGRADE_TEST_MARKER"); marker != "" {
+			if err := os.WriteFile(marker, []byte(v), 0600); err != nil {
+				os.Exit(2)
+			}
+		}
 		fmt.Printf("discord-bot %s (%s/%s, fixture)\n", v, runtime.GOOS, runtime.GOARCH)
 		os.Exit(0)
+	}
+}
+
+func TestAttestationChecksStagedBytesBeforeCandidateExec(t *testing.T) {
+	path, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(body)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases/latest":
+			http.Redirect(w, r, "/releases/tag/v1.2.0", http.StatusFound)
+		case "/releases/tag/v1.2.0":
+		case "/releases/download/v1.2.0/SHA256SUMS":
+			fmt.Fprintf(w, "%x  %s\n", digest, binaryName())
+		case "/releases/download/v1.2.0/" + binaryName():
+			w.Write(body)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	for _, reject := range []bool{true, false} {
+		t.Run(map[bool]string{true: "bad provenance", false: "verified provenance"}[reject], func(t *testing.T) {
+			marker := filepath.Join(t.TempDir(), "candidate-executed")
+			t.Setenv("DISCORD_UPGRADE_TEST_MARKER", marker)
+			t.Setenv("DISCORD_UPGRADE_TEST_VERSION", "v1.2.0")
+			staging := t.TempDir()
+			calls := 0
+			verifyErr := errors.New("wrong workflow identity")
+			candidate, err := fetch(t.Context(), server.Client(), server.URL, "v1.1.0", staging, func(_ context.Context, path, tag string) error {
+				calls++
+				if _, err := os.Stat(marker); !os.IsNotExist(err) {
+					t.Fatalf("candidate was executed before provenance verification: %v", err)
+				}
+				data, err := os.ReadFile(path)
+				if err != nil || sha256.Sum256(data) != digest || tag != "v1.2.0" {
+					t.Fatalf("wrong bytes or tag sent to verifier: %s, %v", tag, err)
+				}
+				if reject {
+					return verifyErr
+				}
+				return nil
+			})
+			if calls != 1 {
+				t.Fatalf("expected one provenance check, got %d", calls)
+			}
+			if reject {
+				if files, _ := os.ReadDir(staging); !errors.Is(err, verifyErr) || candidate != "" || len(files) != 0 {
+					t.Fatalf("invalid candidate survived: %q, %v, %v", candidate, err, files)
+				}
+				if _, err := os.Stat(marker); !os.IsNotExist(err) {
+					t.Fatalf("rejected binary ran: %v", err)
+				}
+			} else if _, runErr := os.ReadFile(marker); err != nil || candidate == "" || runErr != nil {
+				t.Fatalf("candidate was not staged after verification: %q, %v, %v", candidate, err, runErr)
+			}
+		})
 	}
 }
 func TestPinnedDownload(t *testing.T) {

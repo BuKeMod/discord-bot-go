@@ -51,6 +51,8 @@
 curl -fsSL https://raw.githubusercontent.com/BuKeMod/discord-bot-go/v1.1.0/scripts/get.sh | bash
 ```
 
+สำหรับ release ที่ CI สร้าง GitHub build attestation แล้ว ใช้สคริปต์รุ่นที่รองรับด้วย `bash get.sh --require-provenance` เมื่อมี GitHub CLI โหมดนี้ตรวจ repository, workflow และ tag ก่อนแตกไฟล์หรือรันโปรแกรม สำหรับไบนารีที่ดาวน์โหลดเอง ใช้ `gh attestation verify <ไฟล์> --repo BuKeMod/discord-bot-go --signer-workflow BuKeMod/discord-bot-go/.github/workflows/ci.yml --source-ref refs/tags/<tag>`
+
 แพ็กเกจ tar.gz มีสคริปต์สำหรับติดตั้งออฟไลน์ด้วย แตกไฟล์แล้วรันจากโฟลเดอร์แพ็กเกจ หากยังไม่มี config ให้สร้างก่อน จากนั้นติดตั้ง:
 
 ```sh
@@ -58,7 +60,7 @@ curl -fsSL https://raw.githubusercontent.com/BuKeMod/discord-bot-go/v1.1.0/scrip
 bash scripts/install.sh
 ```
 
-เปลี่ยน `amd64` เป็น `arm64` ตามเครื่อง หากเคยรันบอทในฐานะผู้ใช้ ให้หยุดบอท สำรอง `.env` และ `data/bot.db` แล้วนำสำเนาที่ปิดเรียบร้อยเข้าโฟลเดอร์แพ็กเกจก่อนติดตั้ง เพื่อให้ service นำข้อมูลเดิมเข้าได้
+เปลี่ยน `amd64` เป็น `arm64` ตามเครื่อง หากเคยรันบอทในฐานะผู้ใช้ ให้หยุดบอท สำรอง `.env` และ `data/bot.db` แล้วนำสำเนาที่ปิดเรียบร้อยเข้าโฟลเดอร์แพ็กเกจ จากนั้นรันตัวติดตั้งจากบัญชีที่อ่านไฟล์เหล่านี้ได้ เพื่อให้ service นำข้อมูลเดิมเข้าได้ ตัวติดตั้งและตัวอัปเดตตรวจไบนารีและความพร้อมด้วยบัญชี `discord-bot`
 
 ตรวจ service และ log:
 

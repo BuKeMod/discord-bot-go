@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -28,6 +29,7 @@ func New(d feature.Dependencies) feature.Module {
 	one := float64(1)
 	hundred := float64(100)
 	maxTimeout := float64(40320) // 28 days
+	maxWarnPage := float64(1_000_000_000)
 
 	return feature.Module{
 		Name: "Mod_actions", Group: "moderation",
@@ -182,6 +184,10 @@ func New(d feature.Dependencies) feature.Module {
 							Description: "รหัสการตักเตือน (ใช้กับ remove)",
 							Required:    false,
 						},
+						{
+							Type: discordgo.ApplicationCommandOptionInteger, Name: "page", Description: "เลขหน้าประวัติ (ใช้กับ list)",
+							MinValue: &one, MaxValue: maxWarnPage,
+						},
 					},
 				},
 				Execute: h.warn,
@@ -232,6 +238,9 @@ func (h *handler) ban(ctx context.Context, s *discordgo.Session, i *discordgo.In
 	if targetID == "" || targetID == i.Member.User.ID || targetID == h.BotID {
 		return "ไม่สามารถแบนผู้ใช้นี้ได้", nil
 	}
+	if denial, err := moderationDenial(ctx, s, i, targetID); denial != "" || err != nil {
+		return denial, err
+	}
 
 	reason := featureutil.String(i, "reason", "ไม่ระบุเหตุผล")
 	deleteDays := int(featureutil.Integer(i, "delete_days", 0))
@@ -278,6 +287,9 @@ func (h *handler) kick(ctx context.Context, s *discordgo.Session, i *discordgo.I
 	if targetID == "" || targetID == i.Member.User.ID || targetID == h.BotID {
 		return "ไม่สามารถเตะผู้ใช้นี้ได้", nil
 	}
+	if denial, err := moderationDenial(ctx, s, i, targetID); denial != "" || err != nil {
+		return denial, err
+	}
 
 	reason := featureutil.String(i, "reason", "ไม่ระบุเหตุผล")
 	auditReason := fmt.Sprintf("โดย %s: %s", i.Member.User.Username, reason)
@@ -299,6 +311,9 @@ func (h *handler) timeout(ctx context.Context, s *discordgo.Session, i *discordg
 	targetID := featureutil.UserID(i)
 	if targetID == "" || targetID == i.Member.User.ID || targetID == h.BotID {
 		return "ไม่สามารถ Timeout ผู้ใช้นี้ได้", nil
+	}
+	if denial, err := moderationDenial(ctx, s, i, targetID); denial != "" || err != nil {
+		return denial, err
 	}
 
 	minutes := featureutil.Integer(i, "minutes", 5)
@@ -325,6 +340,9 @@ func (h *handler) untimeout(ctx context.Context, s *discordgo.Session, i *discor
 	targetID := featureutil.UserID(i)
 	if targetID == "" {
 		return "กรุณาระบุสมาชิกที่ต้องการยกเลิก Timeout", nil
+	}
+	if denial, err := moderationDenial(ctx, s, i, targetID); denial != "" || err != nil {
+		return denial, err
 	}
 
 	err := s.GuildMemberTimeout(i.GuildID, targetID, nil, discordgo.WithAuditLogReason(fmt.Sprintf("ยกเลิก Timeout โดย %s", i.Member.User.Username)), discordgo.WithContext(ctx))
@@ -375,20 +393,33 @@ func (h *handler) warn(ctx context.Context, s *discordgo.Session, i *discordgo.I
 			return "กรุณาระบุสมาชิกที่ต้องการดูประวัติการตักเตือน", nil
 		}
 
-		warns, err := h.Store.ListWarns(ctx, i.GuildID, targetID)
+		const pageSize = 3 // Three 500-rune reasons fit into a Discord embed even with supplementary Unicode.
+		page := featureutil.Integer(i, "page", 1)
+		if page < 1 || page > 1_000_000_000 {
+			return "เลขหน้าไม่ถูกต้อง", nil
+		}
+		offset := (page - 1) * pageSize
+		warns, total, err := h.Store.ListWarns(ctx, i.GuildID, targetID, pageSize, offset)
 		if err != nil {
 			return "", err
 		}
 
 		if len(warns) == 0 {
+			if page > 1 {
+				return "ไม่พบประวัติในหน้านี้", nil
+			}
 			return fmt.Sprintf("<@%s> ไม่เคยมีประวัติการตักเตือนในเซิร์ฟเวอร์นี้", targetID), nil
 		}
 
 		var lines []string
-		lines = append(lines, fmt.Sprintf("⚠️ **ประวัติการตักเตือนของ** <@%s> (ทั้งหมด %d ครั้ง):", targetID, len(warns)))
+		lines = append(lines, fmt.Sprintf("⚠️ **ประวัติการตักเตือนของ** <@%s> (ทั้งหมด %d ครั้ง) · หน้า %d/%d", targetID, total, page, (total+pageSize-1)/pageSize))
 		for idx, w := range warns {
+			reason := []rune(w.Reason)
+			if len(reason) > 500 {
+				reason = append(reason[:499], '…')
+			}
 			lines = append(lines, fmt.Sprintf("%d. รหัส: `%s` | ผู้เตือน: <@%s> | เวลา: <t:%d:R>\n   └ เหตุผล: %s",
-				idx+1, w.ID, w.Moderator, w.CreatedAt, w.Reason))
+				offset+int64(idx)+1, w.ID, w.Moderator, w.CreatedAt, string(reason)))
 		}
 		return strings.Join(lines, "\n"), nil
 
@@ -546,6 +577,9 @@ func (h *handler) purge(ctx context.Context, s *discordgo.Session, i *discordgo.
 func (h *handler) sendModEmbed(s *discordgo.Session, guildID string, color int, title string, fields []*discordgo.MessageEmbedField) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if !h.Store.IsModuleEnabled(ctx, guildID, "logs") {
+		return
+	}
 
 	channelID, err := h.Store.LogChannel(ctx, guildID, "mod")
 	if err != nil || channelID == "" {
@@ -562,5 +596,7 @@ func (h *handler) sendModEmbed(s *discordgo.Session, guildID string, color int, 
 		Timestamp: time.Now().Format(time.RFC3339),
 	}
 
-	_, _ = s.ChannelMessageSendEmbed(channelID, embed)
+	if _, err := s.ChannelMessageSendEmbed(channelID, embed, discordgo.WithContext(ctx)); err != nil {
+		slog.Warn("moderation log delivery failed", "guild", guildID)
+	}
 }

@@ -101,10 +101,13 @@ func (m *module) onMessageCreate(s *discordgo.Session, e *discordgo.MessageCreat
 	if !m.Store.IsModuleEnabled(ctx, e.GuildID, "logs") || !m.Store.IsModuleEnabled(ctx, e.GuildID, "message_logs") {
 		return
 	}
+	if !publicSourceInState(s, e.GuildID, e.ChannelID) || !m.isNonTicket(ctx, e.ChannelID) {
+		return
+	}
 
 	var attachNames []string
 	for _, a := range e.Attachments {
-		if a.Filename != "" {
+		if a != nil && a.Filename != "" {
 			attachNames = append(attachNames, a.Filename)
 		}
 	}
@@ -136,7 +139,7 @@ func (m *module) onMessageUpdate(s *discordgo.Session, e *discordgo.MessageUpdat
 	}
 
 	cached, found := m.cache.Get(e.ID)
-	if !found || cached.guildID != e.GuildID {
+	if !found || cached.guildID != e.GuildID || cached.channelID != e.ChannelID {
 		return
 	}
 
@@ -162,6 +165,10 @@ func (m *module) onMessageUpdate(s *discordgo.Session, e *discordgo.MessageUpdat
 
 	logChannelID, err := m.Store.LogChannel(ctx, guildID, "message")
 	if err != nil || logChannelID == "" {
+		return
+	}
+	if !publicSourceInState(s, guildID, cached.channelID) || !m.canSendMessageLog(ctx, s, guildID, cached.channelID, logChannelID) {
+		m.cache.Delete(e.ID)
 		return
 	}
 
@@ -194,7 +201,7 @@ func (m *module) onMessageUpdate(s *discordgo.Session, e *discordgo.MessageUpdat
 		Timestamp: now.Format(time.RFC3339),
 	}
 
-	_, _ = s.ChannelMessageSendEmbed(logChannelID, embed)
+	_, _ = s.ChannelMessageSendEmbed(logChannelID, embed, discordgo.WithContext(ctx))
 
 	// Update cached message with new content
 	cached.content = e.Content
@@ -224,7 +231,13 @@ func (m *module) onMessageDelete(s *discordgo.Session, e *discordgo.MessageDelet
 	}
 
 	cached, found := m.cache.Get(e.ID)
-	if found && cached.guildID != guildID {
+	if found && (cached.guildID != guildID || cached.channelID != e.ChannelID) {
+		return
+	}
+	if found {
+		m.cache.Delete(e.ID)
+	}
+	if !m.canSendMessageLog(ctx, s, guildID, e.ChannelID, logChannelID) {
 		return
 	}
 	now := time.Now()
@@ -232,24 +245,11 @@ func (m *module) onMessageDelete(s *discordgo.Session, e *discordgo.MessageDelet
 	var embed *discordgo.MessageEmbed
 
 	if found {
-		m.cache.Delete(e.ID)
-
-		// Check audit log for deleter
-		deleter := "ผู้ส่งข้อความเอง / ไม่ทราบ"
-		auditLogs, err := s.GuildAuditLog(guildID, "", "", int(discordgo.AuditLogActionMessageDelete), 2)
-		if err == nil && auditLogs != nil {
-			for _, entry := range auditLogs.AuditLogEntries {
-				if entry.TargetID == cached.authorID {
-					deleter = fmt.Sprintf("<@%s> (`%s`)", entry.UserID, entry.UserID)
-					break
-				}
-			}
-		}
-
+		// Discord can merge delete audit entries and does not supply the deleted message ID.
 		fields := []*discordgo.MessageEmbedField{
 			{Name: "ผู้ส่ง", Value: fmt.Sprintf("<@%s> (`%s`)", cached.authorID, cached.authorID), Inline: true},
 			{Name: "ห้อง", Value: fmt.Sprintf("<#%s>", cached.channelID), Inline: true},
-			{Name: "ผู้ลบ", Value: deleter, Inline: true},
+			{Name: "ผู้ลบ", Value: "ไม่ทราบ", Inline: true},
 		}
 
 		content := truncate(cached.content, 1000)
@@ -295,7 +295,7 @@ func (m *module) onMessageDelete(s *discordgo.Session, e *discordgo.MessageDelet
 	}
 
 	if embed != nil {
-		_, _ = s.ChannelMessageSendEmbed(logChannelID, embed)
+		_, _ = s.ChannelMessageSendEmbed(logChannelID, embed, discordgo.WithContext(ctx))
 	}
 }
 

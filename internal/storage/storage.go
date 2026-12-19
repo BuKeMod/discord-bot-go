@@ -191,12 +191,7 @@ func (s *Store) Allowed(ctx context.Context, guild, role string) (bool, error) {
 // TicketLogTarget is shared by the setup panel and transcript delivery.
 // An empty result means delivery to the ticket owner's DM.
 func TicketLogTarget(logs map[string]string) string {
-	for _, kind := range []string{"ticket", "mod", "all"} {
-		if id := logs[kind]; id != "" {
-			return id
-		}
-	}
-	return ""
+	return logs["ticket"]
 }
 
 func (s *Store) LogChannel(ctx context.Context, guild, logType string) (string, error) {
@@ -215,7 +210,7 @@ func (s *Store) SetGeneralLogChannel(ctx context.Context, guild, channel string)
 
 func (s *Store) SetLogChannel(ctx context.Context, guild, logType, channel string) error {
 	if logType == "all" {
-		return s.setLogChannels(ctx, guild, channel, "voice", "message", "member", "mod", "ticket")
+		return s.SetGeneralLogChannel(ctx, guild, channel)
 	}
 	return s.setLogChannels(ctx, guild, channel, logType)
 }
@@ -274,21 +269,23 @@ func (s *Store) AddWarn(ctx context.Context, id, guild, user, mod, reason string
 	return err
 }
 
-func (s *Store) ListWarns(ctx context.Context, guild, user string) ([]Warn, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id, guild, user, moderator, reason, created_at FROM warns WHERE guild=? AND user=? ORDER BY created_at DESC", guild, user)
+func (s *Store) ListWarns(ctx context.Context, guild, user string, limit, offset int64) ([]Warn, int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,guild,user,moderator,reason,created_at,COUNT(*) OVER ()
+		FROM warns WHERE guild=? AND user=? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`, guild, user, limit, offset)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	var list []Warn
+	var total int64
 	for rows.Next() {
 		var w Warn
-		if err := rows.Scan(&w.ID, &w.Guild, &w.User, &w.Moderator, &w.Reason, &w.CreatedAt); err != nil {
-			return nil, err
+		if err := rows.Scan(&w.ID, &w.Guild, &w.User, &w.Moderator, &w.Reason, &w.CreatedAt, &total); err != nil {
+			return nil, 0, err
 		}
 		list = append(list, w)
 	}
-	return list, rows.Err()
+	return list, total, rows.Err()
 }
 
 func (s *Store) RemoveWarn(ctx context.Context, guild, id string) (bool, error) {
@@ -365,7 +362,15 @@ type TicketInfo struct {
 }
 
 func (s *Store) CreateTicket(ctx context.Context, channelID, guild, ownerID string, num int, createdAt int64) error {
-	_, err := s.db.ExecContext(ctx, "INSERT INTO tickets(channel_id, guild, owner_id, ticket_num, status, created_at) VALUES(?,?,?,?, 'open', ?)", channelID, guild, ownerID, num, createdAt)
+	result, err := s.db.ExecContext(ctx, `INSERT INTO tickets(channel_id,guild,owner_id,ticket_num,status,created_at)
+		SELECT ?,?,?,?,'open',? WHERE NOT EXISTS (SELECT 1 FROM tickets WHERE guild=? AND owner_id=? AND status='open')`, channelID, guild, ownerID, num, createdAt, guild, ownerID)
+	if err != nil {
+		return err
+	}
+	inserted, err := result.RowsAffected()
+	if err == nil && inserted != 1 {
+		return errors.New("owner already has an open ticket")
+	}
 	return err
 }
 

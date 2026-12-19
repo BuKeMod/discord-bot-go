@@ -20,8 +20,10 @@ import (
 )
 
 const (
-	maxSumsSize   = 1 << 20
-	maxBinarySize = 256 << 20
+	maxSumsSize        = 1 << 20
+	maxBinarySize      = 256 << 20
+	officialRepository = "BuKeMod/discord-bot-go"
+	OfficialReleaseURL = "https://github.com/" + officialRepository
 )
 
 var stableTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
@@ -29,6 +31,24 @@ var stableTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9]
 // Fetch downloads the latest stable native binary and stages it in dir after
 // checking its pinned checksum, embedded version, and runtime platform.
 func Fetch(ctx context.Context, client *http.Client, baseURL, currentVersion, dir string) (string, error) {
+	return fetch(ctx, client, baseURL, currentVersion, dir, nil)
+}
+
+// FetchWithProvenance verifies the official workflow and the live tag commit
+// with GitHub CLI before executing the downloaded binary for any reason.
+func FetchWithProvenance(ctx context.Context, client *http.Client, currentVersion, dir string) (string, error) {
+	gh, err := exec.LookPath("gh")
+	if err != nil {
+		return "", errors.New("upgrade: GitHub CLI is required to verify release provenance")
+	}
+	return fetch(ctx, client, OfficialReleaseURL, currentVersion, dir, func(ctx context.Context, path, tag string) error {
+		return verifyReleaseProvenance(ctx, gh, path, tag)
+	})
+}
+
+type provenanceVerifier func(ctx context.Context, path, tag string) error
+
+func fetch(ctx context.Context, client *http.Client, baseURL, currentVersion, dir string, verify provenanceVerifier) (string, error) {
 	base, err := url.Parse(strings.TrimRight(baseURL, "/"))
 	if err != nil || base.Host == "" || (base.Scheme != "https" && !isLoopbackURL(base)) {
 		return "", errors.New("upgrade: invalid release base URL")
@@ -47,10 +67,10 @@ func Fetch(ctx context.Context, client *http.Client, baseURL, currentVersion, di
 		}
 		return nil
 	}
-	return fetchPinned(ctx, &safe, base, currentVersion, dir)
+	return fetchPinned(ctx, &safe, base, currentVersion, dir, verify)
 }
 
-func fetchPinned(ctx context.Context, client *http.Client, base *url.URL, currentVersion, dir string) (string, error) {
+func fetchPinned(ctx context.Context, client *http.Client, base *url.URL, currentVersion, dir string, verify provenanceVerifier) (string, error) {
 	latestURL := *base
 	latestURL.Path = strings.TrimRight(base.Path, "/") + "/releases/latest"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, latestURL.String(), nil)
@@ -100,7 +120,7 @@ func fetchPinned(ctx context.Context, client *http.Client, base *url.URL, curren
 	if got := sha256.Sum256(body); !strings.EqualFold(hex.EncodeToString(got[:]), digest) {
 		return "", errors.New("upgrade: binary checksum mismatch")
 	}
-	return stageVerified(ctx, body, tag, currentVersion, dir)
+	return stageVerified(ctx, body, tag, currentVersion, dir, verify)
 }
 
 // Verify validates an already-downloaded binary against a SHA256SUMS file and
@@ -122,10 +142,10 @@ func Verify(ctx context.Context, binary, sums, currentVersion, dir string) (stri
 	if !strings.EqualFold(hex.EncodeToString(got[:]), digest) {
 		return "", errors.New("upgrade: binary checksum mismatch")
 	}
-	return stageVerified(ctx, data, "", currentVersion, dir)
+	return stageVerified(ctx, data, "", currentVersion, dir, nil)
 }
 
-func stageVerified(ctx context.Context, data []byte, version, currentVersion, dir string) (string, error) {
+func stageVerified(ctx context.Context, data []byte, version, currentVersion, dir string, verify provenanceVerifier) (string, error) {
 	if version != "" && !stableTag.MatchString(version) {
 		return "", fmt.Errorf("upgrade: invalid release version %q", version)
 	}
@@ -153,6 +173,11 @@ func stageVerified(ctx context.Context, data []byte, version, currentVersion, di
 	if err = tmp.Close(); err != nil {
 		return "", err
 	}
+	if verify != nil {
+		if err := verify(ctx, path, version); err != nil {
+			return "", fmt.Errorf("upgrade: verify release provenance: %w", err)
+		}
+	}
 	if err = os.Chmod(path, 0755); err != nil {
 		return "", err
 	}
@@ -171,6 +196,27 @@ func stageVerified(ctx context.Context, data []byte, version, currentVersion, di
 	}
 	keep = true
 	return path, nil
+}
+
+var releaseCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+func verifyReleaseProvenance(ctx context.Context, gh, path, tag string) error {
+	if !stableTag.MatchString(tag) {
+		return errors.New("invalid release tag")
+	}
+	ref := "refs/tags/" + tag
+	output, err := exec.CommandContext(ctx, gh, "api", "--hostname", "github.com", "repos/"+officialRepository+"/commits/"+ref, "--jq", ".sha").Output()
+	if err != nil {
+		return fmt.Errorf("resolve release tag: %w", err)
+	}
+	commit := strings.TrimSpace(string(output))
+	if !releaseCommit.MatchString(commit) {
+		return errors.New("invalid release commit returned by GitHub")
+	}
+	return exec.CommandContext(ctx, gh, "attestation", "verify", path,
+		"--hostname", "github.com", "--repo", officialRepository,
+		"--signer-workflow", officialRepository+"/.github/workflows/ci.yml",
+		"--source-ref", ref, "--source-digest", commit, "--deny-self-hosted-runners").Run()
 }
 
 func binaryVersion(ctx context.Context, path string) (string, error) {

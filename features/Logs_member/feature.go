@@ -191,6 +191,9 @@ func (m *module) onMemberUpdate(s *discordgo.Session, e *discordgo.GuildMemberUp
 	key := memberKey{guildID: guildID, userID: e.User.ID}
 	m.mu.Lock()
 	old, hadOld := m.snapshots[key]
+	if before := e.BeforeUpdate; before != nil && before.GuildID == guildID && before.User != nil && before.User.ID == e.User.ID {
+		old, hadOld = memberSnapshot{nick: before.Nick, roles: append([]string(nil), before.Roles...)}, true
+	}
 	m.snapshots[key] = memberSnapshot{nick: e.Nick, roles: append([]string(nil), e.Roles...)}
 	m.mu.Unlock()
 	if !hadOld {

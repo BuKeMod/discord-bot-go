@@ -129,6 +129,7 @@ func (m *module) onMemberRemove(s *discordgo.Session, e *discordgo.GuildMemberRe
 	if e == nil || e.Member == nil || e.User == nil || m.Store == nil {
 		return
 	}
+	observed := time.Now()
 	guildID := e.GuildID
 	if guildID == "" {
 		guildID = m.Config.GuildID
@@ -140,30 +141,23 @@ func (m *module) onMemberRemove(s *discordgo.Session, e *discordgo.GuildMemberRe
 		return
 	}
 
-	time.Sleep(500 * time.Millisecond)
-
-	// Check if this was a kick action
-	auditLogs, err := s.GuildAuditLog(guildID, "", "", int(discordgo.AuditLogActionMemberKick), 2)
-	if err != nil || auditLogs == nil {
+	entry := recentAuditEntry(ctx, s, guildID, e.User.ID, discordgo.AuditLogActionMemberKick, observed, func(entry *discordgo.AuditLogEntry) bool {
+		created, _ := discordgo.SnowflakeTimestamp(entry.ID)
+		return e.JoinedAt.IsZero() || !created.Before(e.JoinedAt)
+	})
+	if entry == nil {
 		return
 	}
-
-	for _, entry := range auditLogs.AuditLogEntries {
-		if entry.TargetID == e.User.ID {
-			moderator := fmt.Sprintf("<@%s> (`%s`)", entry.UserID, entry.UserID)
-			reason := entry.Reason
-			if reason == "" {
-				reason = "ไม่ระบุเหตุผล"
-			}
-
-			m.sendModEmbed(s, guildID, 0xE67E22, "👢 สมาชิกถูกเตะออก (Kick Detected)", []*discordgo.MessageEmbedField{
-				{Name: "สมาชิกที่ถูกเตะ", Value: fmt.Sprintf("<@%s> (`%s`)", e.User.ID, e.User.ID), Inline: true},
-				{Name: "ผู้ดำเนินการ", Value: moderator, Inline: true},
-				{Name: "เหตุผล", Value: reason, Inline: false},
-			})
-			break
-		}
+	moderator := fmt.Sprintf("<@%s> (`%s`)", entry.UserID, entry.UserID)
+	reason := entry.Reason
+	if reason == "" {
+		reason = "ไม่ระบุเหตุผล"
 	}
+	m.sendModEmbed(s, guildID, 0xE67E22, "👢 สมาชิกถูกเตะออก (Kick Detected)", []*discordgo.MessageEmbedField{
+		{Name: "สมาชิกที่ถูกเตะ", Value: fmt.Sprintf("<@%s> (`%s`)", e.User.ID, e.User.ID), Inline: true},
+		{Name: "ผู้ดำเนินการ", Value: moderator, Inline: true},
+		{Name: "เหตุผล", Value: reason, Inline: false},
+	})
 }
 
 func (m *module) onMemberUpdate(s *discordgo.Session, e *discordgo.GuildMemberUpdate) {
@@ -196,17 +190,13 @@ func (m *module) onMemberUpdate(s *discordgo.Session, e *discordgo.GuildMemberUp
 			moderator := "ไม่ทราบ"
 			reason := "ไม่ระบุเหตุผล"
 
-			time.Sleep(500 * time.Millisecond)
-			auditLogs, err := s.GuildAuditLog(guildID, "", "", int(discordgo.AuditLogActionMemberUpdate), 2)
-			if err == nil && auditLogs != nil {
-				for _, entry := range auditLogs.AuditLogEntries {
-					if entry.TargetID == e.User.ID {
-						moderator = fmt.Sprintf("<@%s> (`%s`)", entry.UserID, entry.UserID)
-						if entry.Reason != "" {
-							reason = entry.Reason
-						}
-						break
-					}
+			entry := recentAuditEntry(ctx, s, guildID, e.User.ID, discordgo.AuditLogActionMemberUpdate, now, func(entry *discordgo.AuditLogEntry) bool {
+				return auditTimeoutMatches(entry, *e.CommunicationDisabledUntil)
+			})
+			if entry != nil {
+				moderator = fmt.Sprintf("<@%s> (`%s`)", entry.UserID, entry.UserID)
+				if entry.Reason != "" {
+					reason = entry.Reason
 				}
 			}
 

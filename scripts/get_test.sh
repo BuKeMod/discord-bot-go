@@ -26,9 +26,24 @@ for arg in "$@"; do
 done
 cp "$from" "${!#}"
 EOF
+cat >mock/gh <<'EOF'
+#!/usr/bin/env bash
+set -eu
+commit=0123456789abcdef0123456789abcdef01234567
+if [[ $1 == api ]]; then
+  [[ "$*" == 'api --hostname github.com repos/BuKeMod/discord-bot-go/commits/refs/tags/v1.1.0 --jq .sha' ]]
+  if [[ ${PROVENANCE:-valid} == invalid-tag-commit ]]; then echo invalid; else echo "$commit"; fi
+  exit 0
+fi
+[[ $1 == attestation && $2 == verify && -f $3 ]]
+shift 3
+[[ "$*" == "--hostname github.com --repo BuKeMod/discord-bot-go --signer-workflow BuKeMod/discord-bot-go/.github/workflows/ci.yml --source-ref refs/tags/v1.1.0 --source-digest $commit --deny-self-hosted-runners" ]]
+[[ ${PROVENANCE:-valid} == valid ]]
+EOF
 cat >package/bin/discord-bot-linux-arm64 <<'EOF'
 #!/usr/bin/env bash
 if [[ "$1" == -version ]]; then
+  touch "$FIXTURE/candidate-executed"
   echo "discord-bot ${TAG:-v1.1.0} (linux/arm64, go1.26)"
 elif [[ "$*" == '--data-dir . -setup' ]]; then
   touch .env
@@ -46,6 +61,13 @@ tar -czf "$archive" -C package .
 sha256sum "$archive" | sed 's/ \*/  /' >SHA256SUMS
 if TAG=v1.0.1 bash get.sh; then exit 1; fi
 [[ ! -f installed-ok ]]
+rm candidate-executed
+if PROVENANCE=wrong-signer bash get.sh --require-provenance; then exit 1; fi
+[[ ! -f candidate-executed && ! -f installed-ok ]]
+if PROVENANCE=invalid-tag-commit bash get.sh --require-provenance; then exit 1; fi
+[[ ! -f candidate-executed && ! -f installed-ok ]]
+bash get.sh --require-provenance
+[[ -f installed-ok ]]
 bash get.sh
 [[ -f installed-ok ]]
 touch service

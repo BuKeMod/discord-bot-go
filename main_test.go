@@ -17,11 +17,11 @@ import (
 )
 
 func TestGateDrainsAndRejects(t *testing.T) {
-	var g gate
+	g := newGate("shutdown-test", 1, 1)
 	started := make(chan struct{})
 	release := make(chan struct{})
 	done := make(chan struct{})
-	go g.run(func() { close(started); <-release; close(done) })
+	g.run("fixture", func() { close(started); <-release; close(done) })
 	<-started
 	stopped := make(chan struct{})
 	go func() { g.stop(); close(stopped) }()
@@ -32,7 +32,9 @@ func TestGateDrainsAndRejects(t *testing.T) {
 	default:
 		t.Fatal("shutdown did not drain handler")
 	}
-	g.run(func() { t.Fatal("accepted work after shutdown") })
+	if g.run("fixture", func() {}) {
+		t.Fatal("accepted work after shutdown")
+	}
 }
 
 func TestSyncCommandsRegistersExpectedScopeAndStartsGateway(t *testing.T) {
