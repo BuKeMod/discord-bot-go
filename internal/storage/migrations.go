@@ -23,6 +23,20 @@ var migrations = []string{
  sent INTEGER NOT NULL DEFAULT 0, parts INTEGER NOT NULL,
  archived INTEGER NOT NULL DEFAULT 0
  );`,
+	`CREATE TABLE ticket_openings (
+ guild TEXT NOT NULL, owner_id TEXT NOT NULL, ticket_num INTEGER NOT NULL, created_at INTEGER NOT NULL,
+ attempted_at INTEGER NOT NULL DEFAULT 0, welcome_started INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(guild,owner_id)
+ );`,
+	`CREATE TABLE ticket_archive_deliveries (
+ channel_id TEXT NOT NULL REFERENCES tickets(channel_id), delivery_key TEXT NOT NULL,
+ started_at INTEGER NOT NULL, message_id TEXT NOT NULL DEFAULT '', PRIMARY KEY(channel_id,delivery_key)
+ );
+ CREATE TABLE ticket_delete_intents (channel_id TEXT PRIMARY KEY REFERENCES tickets(channel_id), guild TEXT NOT NULL);
+ CREATE TRIGGER ticket_delete_intent_closed AFTER UPDATE OF status ON tickets WHEN NEW.status='closed' BEGIN
+   DELETE FROM ticket_delete_intents WHERE channel_id=NEW.channel_id;
+   DELETE FROM ticket_openings WHERE guild=NEW.guild AND owner_id=NEW.owner_id AND ticket_num=NEW.ticket_num;
+ END;`,
 }
 
 func migrate(db *sql.DB) error {

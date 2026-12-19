@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync"
 	"time"
 )
 
@@ -30,7 +31,18 @@ type PartyMember struct {
 }
 
 type repository struct {
-	db *sql.DB
+	db    *sql.DB
+	locks [64]sync.Mutex
+}
+
+func (r *repository) lockParty(id int64) func() {
+	mu := &r.locks[uint64(id)%uint64(len(r.locks))]
+	mu.Lock()
+	return mu.Unlock
+}
+
+func (p Party) accepting(now int64) bool {
+	return (p.Status == "open" || p.Status == "full") && (p.ExpiresAt == 0 || p.ExpiresAt > now)
 }
 
 func (r *repository) migrate(ctx context.Context) error {
@@ -60,12 +72,25 @@ CREATE TABLE IF NOT EXISTS utility_party_members (
     PRIMARY KEY (party_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_utility_party_members_party ON utility_party_members(party_id, role, joined_at);
+CREATE TABLE IF NOT EXISTS utility_party_card_updates (party_id INTEGER PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS utility_party_queue_card AFTER UPDATE OF status,host_id ON utility_parties
+WHEN NEW.message_id<>'' BEGIN
+ INSERT OR IGNORE INTO utility_party_card_updates(party_id) VALUES (NEW.id);
+END;
+UPDATE utility_parties AS p SET host_id=COALESCE((SELECT m.user_id FROM utility_party_members m
+ WHERE m.party_id=p.id ORDER BY m.role,m.joined_at,m.user_id LIMIT 1),p.host_id)
+ WHERE p.status IN ('open','full') AND NOT EXISTS (SELECT 1 FROM utility_party_members m WHERE m.party_id=p.id AND m.user_id=p.host_id);
 `)
 	return err
 }
 
 func (r *repository) createParty(ctx context.Context, p *Party) (int64, error) {
-	res, err := r.db.ExecContext(ctx, `
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `
 INSERT INTO utility_parties (guild_id, channel_id, message_id, host_id, game, max_players, target_time, note, created_at, expires_at, status)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.GuildID, p.ChannelID, p.MessageID, p.HostID, p.Game, p.MaxPlayers, p.TargetTime, p.Note, p.CreatedAt, p.ExpiresAt, p.Status)
@@ -76,17 +101,26 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	if err != nil {
 		return 0, err
 	}
-	p.ID = id
-
 	// Automatically add host as the first main player
-	_, err = r.db.ExecContext(ctx, `
+	_, err = tx.ExecContext(ctx, `
 INSERT INTO utility_party_members (party_id, user_id, role, joined_at)
 VALUES (?, ?, 'main', ?)`, id, p.HostID, p.CreatedAt)
-	return id, err
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	p.ID = id
+	return id, nil
 }
 
 func (r *repository) setMessageID(ctx context.Context, partyID int64, messageID string) error {
-	_, err := r.db.ExecContext(ctx, "UPDATE utility_parties SET message_id=? WHERE id=?", messageID, partyID)
+	res, err := r.db.ExecContext(ctx, "UPDATE utility_parties SET message_id=?,status='open' WHERE id=? AND status='publishing'", messageID, partyID)
+	changed, err := partyChanged(res, err)
+	if err == nil && !changed {
+		return errors.New("party publication is no longer pending")
+	}
 	return err
 }
 
@@ -127,7 +161,7 @@ func (r *repository) getMembers(ctx context.Context, partyID int64) ([]PartyMemb
 SELECT party_id, user_id, role, joined_at
 FROM utility_party_members
 WHERE party_id=?
-ORDER BY role ASC, joined_at ASC`, partyID)
+ORDER BY role ASC, joined_at ASC, user_id ASC`, partyID)
 	if err != nil {
 		return nil, err
 	}
@@ -158,13 +192,13 @@ func (r *repository) join(ctx context.Context, partyID int64, userID, targetRole
 
 	var p Party
 	err = tx.QueryRowContext(ctx, `
-SELECT id, max_players, status
-FROM utility_parties WHERE id=?`, partyID).Scan(&p.ID, &p.MaxPlayers, &p.Status)
+SELECT id,max_players,status,expires_at FROM utility_parties WHERE id=?`, partyID).Scan(&p.ID, &p.MaxPlayers, &p.Status, &p.ExpiresAt)
 	if err != nil {
 		return JoinResult{}, err
 	}
 
-	if p.Status != "open" && p.Status != "full" {
+	now := time.Now().Unix()
+	if !p.accepting(now) {
 		return JoinResult{ActionTaken: "party_closed"}, nil
 	}
 
@@ -185,8 +219,6 @@ SELECT COUNT(*) FROM utility_party_members WHERE party_id=? AND role='main'`, pa
 	if err != nil {
 		return JoinResult{}, err
 	}
-
-	now := time.Now().Unix()
 
 	if targetRole == "main" {
 		if mainCount >= p.MaxPlayers {
@@ -240,7 +272,7 @@ SELECT COUNT(*) FROM utility_party_members WHERE party_id=? AND role='main'`, pa
 		action = "switched_to_" + targetRole
 	}
 
-	return JoinResult{ActionTaken: action, IsNowFull: isNowFull}, nil
+	return JoinResult{ActionTaken: action, IsNowFull: isNowFull && p.Status != "full"}, nil
 }
 
 type LeaveResult struct {
@@ -248,6 +280,7 @@ type LeaveResult struct {
 	PromotedUserID string // If a sub member was automatically promoted to main
 	IsNowOpen      bool
 	PartyCancelled bool
+	PartyClosed    bool
 }
 
 func (r *repository) leave(ctx context.Context, partyID int64, userID string) (LeaveResult, error) {
@@ -259,10 +292,12 @@ func (r *repository) leave(ctx context.Context, partyID int64, userID string) (L
 
 	var p Party
 	err = tx.QueryRowContext(ctx, `
-SELECT id, host_id, max_players, status
-FROM utility_parties WHERE id=?`, partyID).Scan(&p.ID, &p.HostID, &p.MaxPlayers, &p.Status)
+SELECT id,host_id,max_players,status,expires_at FROM utility_parties WHERE id=?`, partyID).Scan(&p.ID, &p.HostID, &p.MaxPlayers, &p.Status, &p.ExpiresAt)
 	if err != nil {
 		return LeaveResult{}, err
+	}
+	if !p.accepting(time.Now().Unix()) {
+		return LeaveResult{PartyClosed: true}, nil
 	}
 
 	var currentRole string
@@ -285,32 +320,39 @@ SELECT role FROM utility_party_members WHERE party_id=? AND user_id=?`, partyID,
 		// Try to promote the earliest sub member
 		var subUserID string
 		err = tx.QueryRowContext(ctx, `
-SELECT user_id FROM utility_party_members WHERE party_id=? AND role='sub' ORDER BY joined_at ASC LIMIT 1`, partyID).Scan(&subUserID)
-		if err == nil && subUserID != "" {
+SELECT user_id FROM utility_party_members WHERE party_id=? AND role='sub' ORDER BY joined_at,user_id LIMIT 1`, partyID).Scan(&subUserID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return LeaveResult{}, err
+		}
+		if err == nil {
 			_, err = tx.ExecContext(ctx, "UPDATE utility_party_members SET role='main' WHERE party_id=? AND user_id=?", partyID, subUserID)
-			if err == nil {
-				promotedUser = subUserID
+			if err != nil {
+				return LeaveResult{}, err
 			}
+			promotedUser = subUserID
 		}
 	}
 
 	var remainingCount, mainCount int
-	_ = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM utility_party_members WHERE party_id=?", partyID).Scan(&remainingCount)
-	_ = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM utility_party_members WHERE party_id=? AND role='main'", partyID).Scan(&mainCount)
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN role='main' THEN 1 END) FROM utility_party_members WHERE party_id=?`, partyID).Scan(&remainingCount, &mainCount); err != nil {
+		return LeaveResult{}, err
+	}
 
 	if remainingCount == 0 {
 		// All members left, cancel party
-		_, _ = tx.ExecContext(ctx, "UPDATE utility_parties SET status='cancelled' WHERE id=?", partyID)
+		if _, err := tx.ExecContext(ctx, "UPDATE utility_parties SET status='cancelled' WHERE id=?", partyID); err != nil {
+			return LeaveResult{}, err
+		}
 		return LeaveResult{WasMember: true, PartyCancelled: true}, tx.Commit()
 	}
 
-	// If host left, assign next main member as new host
+	// Prefer the oldest main member, then the oldest reserve without changing their role.
 	if userID == p.HostID {
 		var newHostID string
-		_ = tx.QueryRowContext(ctx, "SELECT user_id FROM utility_party_members WHERE party_id=? AND role='main' ORDER BY joined_at ASC LIMIT 1", partyID).Scan(&newHostID)
-		if newHostID != "" {
-			_, _ = tx.ExecContext(ctx, "UPDATE utility_parties SET host_id=? WHERE id=?", newHostID, partyID)
+		if err := tx.QueryRowContext(ctx, "SELECT user_id FROM utility_party_members WHERE party_id=? ORDER BY role,joined_at,user_id LIMIT 1", partyID).Scan(&newHostID); err != nil {
+			return LeaveResult{}, err
 		}
+		p.HostID = newHostID
 	}
 
 	isNowOpen := mainCount < p.MaxPlayers
@@ -318,7 +360,9 @@ SELECT user_id FROM utility_party_members WHERE party_id=? AND role='sub' ORDER 
 	if mainCount >= p.MaxPlayers {
 		newStatus = "full"
 	}
-	_, _ = tx.ExecContext(ctx, "UPDATE utility_parties SET status=? WHERE id=?", newStatus, partyID)
+	if _, err := tx.ExecContext(ctx, "UPDATE utility_parties SET status=?,host_id=? WHERE id=?", newStatus, p.HostID, partyID); err != nil {
+		return LeaveResult{}, err
+	}
 
 	if err := tx.Commit(); err != nil {
 		return LeaveResult{}, err
@@ -331,9 +375,10 @@ SELECT user_id FROM utility_party_members WHERE party_id=? AND role='sub' ORDER 
 	}, nil
 }
 
-func (r *repository) cancel(ctx context.Context, partyID int64) error {
-	_, err := r.db.ExecContext(ctx, "UPDATE utility_parties SET status='cancelled' WHERE id=?", partyID)
-	return err
+func (r *repository) cancel(ctx context.Context, partyID int64, userID string, admin bool) (bool, error) {
+	return partyChanged(r.db.ExecContext(ctx, `UPDATE utility_parties SET status='cancelled' WHERE id=? AND status IN ('open','full')
+		AND (expires_at=0 OR expires_at>?) AND (? OR (host_id=? AND EXISTS
+		(SELECT 1 FROM utility_party_members WHERE party_id=utility_parties.id AND user_id=?)))`, partyID, time.Now().Unix(), admin, userID, userID))
 }
 
 func (r *repository) getExpiredParties(ctx context.Context, nowUnix int64) ([]Party, error) {
@@ -356,10 +401,55 @@ WHERE status IN ('open', 'full') AND expires_at > 0 AND expires_at <= ?`, nowUni
 		}
 		parties = append(parties, p)
 	}
-	return parties, nil
+	return parties, rows.Err()
 }
 
-func (r *repository) markExpired(ctx context.Context, partyID int64) error {
-	_, err := r.db.ExecContext(ctx, "UPDATE utility_parties SET status='expired' WHERE id=?", partyID)
+func (r *repository) markExpired(ctx context.Context, partyID, now int64) (bool, error) {
+	return partyChanged(r.db.ExecContext(ctx, `UPDATE utility_parties SET status='expired' WHERE id=? AND status IN ('open','full') AND expires_at>0 AND expires_at<=?`, partyID, now))
+}
+
+func partyChanged(result sql.Result, err error) (bool, error) {
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
+func (r *repository) discardPublishing(ctx context.Context, id int64) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	deleted, err := partyChanged(tx.ExecContext(ctx, "DELETE FROM utility_parties WHERE id=? AND status='publishing'", id))
+	if err != nil || !deleted {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM utility_party_members WHERE party_id=?", id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (r *repository) workIDs(ctx context.Context, query string) ([]int64, error) {
+	rows, err := r.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (r *repository) clearCardUpdate(ctx context.Context, id int64) error {
+	_, err := r.db.ExecContext(ctx, "DELETE FROM utility_party_card_updates WHERE party_id=?", id)
 	return err
 }

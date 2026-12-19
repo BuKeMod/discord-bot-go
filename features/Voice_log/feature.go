@@ -15,22 +15,39 @@ type session struct {
 	joinedAt  time.Time
 }
 
+type sessionKey struct{ guildID, userID string }
+
 type module struct {
 	feature.Dependencies
 	mu       sync.Mutex
-	sessions map[string]session // userID -> session
+	sessions map[sessionKey]session
 }
 
 func New(d feature.Dependencies) feature.Module {
 	m := &module{
 		Dependencies: d,
-		sessions:     make(map[string]session),
+		sessions:     make(map[sessionKey]session),
 	}
 
 	return feature.Module{
 		Name: "Voice_log", Group: "logs",
 		Intents:          discordgo.IntentsGuildVoiceStates,
 		VoiceStateUpdate: m.onVoiceStateUpdate,
+		GroupDisabled:    m.clearGuildSessions,
+	}
+}
+
+func (m *module) clearGuildSessions(guildID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.clearGuildSessionsLocked(guildID)
+}
+
+func (m *module) clearGuildSessionsLocked(guildID string) {
+	for key := range m.sessions {
+		if key.guildID == guildID {
+			delete(m.sessions, key)
+		}
 	}
 }
 
@@ -42,15 +59,21 @@ func (m *module) onVoiceStateUpdate(s *discordgo.Session, e *discordgo.VoiceStat
 	if guildID == "" {
 		guildID = m.Config.GuildID
 	}
-	if !m.Store.IsModuleEnabled(context.Background(), guildID, "logs") {
+	if guildID == "" || e.UserID == "" {
 		return
 	}
 	userID := e.UserID
 	newChannelID := e.ChannelID
+	key := sessionKey{guildID, userID}
 
 	m.mu.Lock()
-	old, hadOld := m.sessions[userID]
-	if !hadOld && e.BeforeUpdate != nil && e.BeforeUpdate.ChannelID != "" {
+	if !m.Store.IsModuleEnabled(context.Background(), guildID, "logs") {
+		m.clearGuildSessionsLocked(guildID)
+		m.mu.Unlock()
+		return
+	}
+	old, hadOld := m.sessions[key]
+	if !hadOld && e.BeforeUpdate != nil && e.BeforeUpdate.GuildID == guildID && e.BeforeUpdate.UserID == userID && e.BeforeUpdate.ChannelID != "" {
 		old = session{channelID: e.BeforeUpdate.ChannelID, joinedAt: time.Now()}
 		hadOld = true
 	}
@@ -62,16 +85,16 @@ func (m *module) onVoiceStateUpdate(s *discordgo.Session, e *discordgo.VoiceStat
 	now := time.Now()
 	if !hadOld && newChannelID != "" {
 		actionType = "join"
-		m.sessions[userID] = session{channelID: newChannelID, joinedAt: now}
+		m.sessions[key] = session{channelID: newChannelID, joinedAt: now}
 	} else if hadOld && newChannelID == "" {
 		actionType = "leave"
 		oldChannelID = old.channelID
 		duration = now.Sub(old.joinedAt).Round(time.Second)
-		delete(m.sessions, userID)
+		delete(m.sessions, key)
 	} else if hadOld && newChannelID != "" && newChannelID != old.channelID {
 		actionType = "move"
 		oldChannelID = old.channelID
-		m.sessions[userID] = session{channelID: newChannelID, joinedAt: now}
+		m.sessions[key] = session{channelID: newChannelID, joinedAt: now}
 	} else {
 		// Mute / Deafen or other voice state update, no channel transition
 		m.mu.Unlock()

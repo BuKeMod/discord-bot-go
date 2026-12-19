@@ -21,7 +21,7 @@ func New(d feature.Dependencies) feature.Module {
 	}}, Execute: func(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) (string, error) {
 		return h.configure(ctx, s, i.GuildID, feature.Options(i))
 	}}}}
-	if d.Config.WelcomeEnabled {
+	if d.Config.WelcomeEnabled || d.Config.MemberLogsEnabled {
 		m.Intents = discordgo.IntentsGuildMembers
 		welcomeGuild := d.Config.GuildID
 		if d.Config.MultiGuild {
@@ -35,12 +35,12 @@ func (h *handler) configure(ctx context.Context, s *discordgo.Session, guild str
 	switch o["action"] {
 	case "show":
 		w, err := h.Store.Welcome(ctx, guild)
-		return fmt.Sprintf("Members intent enabled: %t\nChannel: %s\nTemplate: %s", h.Config.WelcomeEnabled, w.Channel, w.Message), err
+		return fmt.Sprintf("Members intent enabled: %t\nChannel: %s\nTemplate: %s", h.Config.WelcomeEnabled || h.Config.MemberLogsEnabled, w.Channel, w.Message), err
 	case "disable":
 		return "ปิด welcome แล้ว", h.Store.SetWelcome(ctx, guild, storage.Welcome{})
 	case "set":
-		if !h.Config.WelcomeEnabled {
-			return "ตั้ง WELCOME_ENABLED=true และเปิด Server Members Intent แล้ว restart ก่อน", nil
+		if !h.Config.WelcomeEnabled && !h.Config.MemberLogsEnabled {
+			return "ให้เจ้าของบอทเปิด Server Members Intent แล้วเริ่มบอทใหม่", nil
 		}
 		if o["channel"] == "" {
 			return "โปรดระบุ channel", nil

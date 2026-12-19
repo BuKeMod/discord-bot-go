@@ -12,7 +12,8 @@ WorkingDirectory=/opt/discord-bot
 EnvironmentFile=/etc/discord-bot.env
 Environment=DB_PATH=/var/lib/discord-bot/bot.db
 ExecStartPre=/opt/discord-bot/discord-bot -register
-ExecStart=/opt/discord-bot/discord-bot
+ExecStart=/opt/discord-bot/discord-bot -serve-health
+ExecStartPost=/opt/discord-bot/discord-bot -health
 Restart=on-failure
 RestartSec=5
 TimeoutStartSec=60

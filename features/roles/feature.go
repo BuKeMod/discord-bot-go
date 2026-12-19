@@ -3,19 +3,30 @@ package roles
 import (
 	"context"
 	"fmt"
-	"github.com/bwmarrin/discordgo"
+	"hash/fnv"
 	"log/slog"
+	"sync"
+
+	"github.com/bwmarrin/discordgo"
 	"personal-discord-bot/internal/feature"
 )
 
-type handler struct{ feature.Dependencies }
+type handler struct {
+	feature.Dependencies
+	roleLocks [64]sync.Mutex
+}
+
+func (h *handler) lockRole(guild, role string) func() {
+	hash := fnv.New32a()
+	_, _ = hash.Write([]byte(guild + ":" + role))
+	lock := &h.roleLocks[hash.Sum32()%uint32(len(h.roleLocks))]
+	lock.Lock()
+	return lock.Unlock
+}
 
 func New(d feature.Dependencies) feature.Module {
 	m := feature.Module{Name: "roles", Group: "roles"}
-	if !d.Config.RolesEnabled {
-		return m
-	}
-	h := &handler{d}
+	h := &handler{Dependencies: d}
 	admin := int64(discordgo.PermissionAdministrator)
 	role := func() *discordgo.ApplicationCommandOption {
 		return &discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionRole, Name: "role", Description: "Role", Required: true}
@@ -42,6 +53,15 @@ func (h *handler) change(ctx context.Context, s *discordgo.Session, i *discordgo
 	if err := h.checkRole(ctx, s, i.GuildID, opts["role"]); err != nil {
 		return err.Error(), nil
 	}
+	unlock := h.lockRole(i.GuildID, opts["role"])
+	defer unlock()
+	allowed, err = h.Store.Allowed(ctx, i.GuildID, opts["role"])
+	if err != nil {
+		return "", err
+	}
+	if !allowed {
+		return "Role นี้ไม่ได้รับอนุญาต", nil
+	}
 	if opts["action"] == "add" {
 		err = s.GuildMemberRoleAdd(i.GuildID, i.Member.User.ID, opts["role"], discordgo.WithContext(ctx))
 	} else {
@@ -56,6 +76,8 @@ func (h *handler) change(ctx context.Context, s *discordgo.Session, i *discordgo
 func (h *handler) configure(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) (string, error) {
 	opts := feature.Options(i)
 	if opts["action"] == "deny" {
+		unlock := h.lockRole(i.GuildID, opts["role"])
+		defer unlock()
 		return "นำ role ออกจากรายการที่อนุญาตแล้ว", h.Store.Allow(ctx, i.GuildID, opts["role"], false)
 	}
 	if opts["action"] != "allow" {
@@ -64,6 +86,8 @@ func (h *handler) configure(ctx context.Context, s *discordgo.Session, i *discor
 	if err := h.checkRole(ctx, s, i.GuildID, opts["role"]); err != nil {
 		return err.Error(), nil
 	}
+	unlock := h.lockRole(i.GuildID, opts["role"])
+	defer unlock()
 	slog.Info("role allowlist updated", "guild", i.GuildID, "role", opts["role"], "actor", i.Member.User.ID)
 	return "อนุญาต role แล้ว", h.Store.Allow(ctx, i.GuildID, opts["role"], true)
 
@@ -74,13 +98,13 @@ func SafeRole(role *discordgo.Role, guild string, botPosition int) bool {
 	return role != nil && role.ID != guild && !role.Managed && role.Permissions == 0 && role.Position < botPosition
 }
 func (h *handler) checkRole(ctx context.Context, s *discordgo.Session, guild, id string) error {
-	roles, err := s.GuildRoles(guild, discordgo.WithContext(ctx))
-	if err != nil {
-		return fmt.Errorf("อ่าน role ไม่สำเร็จ")
-	}
 	bot, err := s.GuildMember(guild, h.BotID, discordgo.WithContext(ctx))
 	if err != nil {
 		return fmt.Errorf("อ่านสิทธิ์บอทไม่สำเร็จ")
+	}
+	roles, err := s.GuildRoles(guild, discordgo.WithContext(ctx))
+	if err != nil || bot == nil {
+		return fmt.Errorf("อ่าน role ไม่สำเร็จ")
 	}
 	pos := 0
 	permissions := int64(0)

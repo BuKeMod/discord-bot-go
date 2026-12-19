@@ -140,3 +140,38 @@ func TestDigestUsesStableFields(t *testing.T) {
 		*field = strings.TrimSuffix(*field, "x")
 	}
 }
+
+func TestTranscriptRejectsOversizedHistoryWithoutTruncation(t *testing.T) {
+	pages := 0
+	messages, latest, err := collectMessages(t.Context(), func(limit int, _ string) ([]*discordgo.Message, error) {
+		page := transcriptMessages(limit)
+		pages++
+		page[len(page)-1].ID = fmt.Sprint(pages, "-cursor")
+		return page, nil
+	})
+	if !errors.Is(err, errTranscriptLimit) || messages != nil || latest != "" || pages != transcriptMaxMessages/transcriptPageSize+1 {
+		t.Fatalf("history should be rejected after a bounded number of calls: %d, %q, %v", pages, latest, err)
+	}
+}
+
+func TestTranscriptAttachmentOnlyLinksTrustedHTTPSCDN(t *testing.T) {
+	for _, tc := range []struct {
+		url    string
+		linked bool
+	}{
+		{"https://cdn.discordapp.com/attachments/1/2/a.txt?x=1&y=2", true},
+		{"https://media.discordapp.net/attachments/1/2/a.txt", true},
+		{"https://cdn.discordapp.com.example.test/attachments/1/2/a.txt", false},
+		{"https://user@cdn.discordapp.com/attachments/1/2/a.txt", false},
+		{"http://cdn.discordapp.com/attachments/1/2/a.txt", false},
+		{"javascript:inert", false},
+	} {
+		row := renderMessage(&discordgo.Message{Content: "<body>", Attachments: []*discordgo.MessageAttachment{{Filename: "<&>.txt", URL: tc.url}}})
+		if strings.Contains(row, `<a href=`) != tc.linked || !strings.Contains(row, "&lt;&amp;&gt;.txt") || strings.Contains(row, "<body>") {
+			t.Fatalf("unexpected markup for %q: %s", tc.url, row)
+		}
+		if tc.linked && !strings.Contains(row, `rel="noopener noreferrer"`) {
+			t.Fatal("missing link isolation")
+		}
+	}
+}

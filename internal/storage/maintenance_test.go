@@ -143,6 +143,9 @@ func TestGeneralLogsRollbackOnFailure(t *testing.T) {
 	if err := s.SetLogChannel(t.Context(), "g", "all", "old"); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.SetLogChannel(t.Context(), "g", "ticket", "old"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.SQL().Exec("CREATE TRIGGER reject_member BEFORE INSERT ON log_channels WHEN NEW.log_type='member' BEGIN SELECT RAISE(ABORT,'fixture'); END"); err != nil {
 		t.Fatal(err)
 	}
@@ -157,5 +160,24 @@ func TestGeneralLogsRollbackOnFailure(t *testing.T) {
 		if id != "old" {
 			t.Fatal("partially updated logs")
 		}
+	}
+}
+
+func TestBulkLogSettingPreservesDedicatedTicketDestination(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "bot.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	if err := s.SetLogChannel(ctx, "g", "ticket", "private"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetLogChannel(ctx, "g", "all", "general"); err != nil {
+		t.Fatal(err)
+	}
+	channels, err := s.AllLogChannels(ctx, "g")
+	if err != nil || channels["ticket"] != "private" || channels["mod"] != "general" || channels["message"] != "general" {
+		t.Fatalf("dedicated destination changed: %v, %v", channels, err)
 	}
 }

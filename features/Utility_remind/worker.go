@@ -53,18 +53,38 @@ func (w *service) deliverBatch(ctx context.Context, s *discordgo.Session) {
 		sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		channel, sendErr := s.UserChannelCreate(j.User, discordgo.WithContext(sendCtx))
 		if sendErr == nil {
-			_, sendErr = s.ChannelMessageSendComplex(channel.ID, &discordgo.MessageSend{Content: fmt.Sprintf("⏰ เตือนที่คุณตั้งไว้ <t:%d:F>\n%s", j.Due, j.Message), AllowedMentions: &discordgo.MessageAllowedMentions{}}, discordgo.WithContext(sendCtx))
+			if channel == nil || channel.ID == "" {
+				sendErr = errors.New("missing reminder DM channel")
+			} else {
+				started, err := w.repo.startSend(sendCtx, j, time.Now().Unix())
+				if err != nil {
+					cancel()
+					slog.Warn("reminder delivery policy check failed", "id", j.ID)
+					return
+				}
+				if !started {
+					cancel()
+					continue
+				}
+				_, sendErr = s.ChannelMessageSendComplex(channel.ID, &discordgo.MessageSend{Content: fmt.Sprintf("⏰ เตือนที่คุณตั้งไว้ <t:%d:F>\n%s", j.Due, j.Message), AllowedMentions: &discordgo.MessageAllowedMentions{}}, discordgo.WithContext(sendCtx), discordgo.WithRestRetries(0))
+			}
 		}
 		cancel()
 		if ctx.Err() != nil {
 			return
 		}
 		if sendErr == nil {
-			err = w.repo.complete(ctx, j.ID)
+			err = w.repo.complete(ctx, *j)
 		} else {
 			var rest *discordgo.RESTError
-			permanent := errors.As(sendErr, &rest) && rest.Response != nil && (rest.Response.StatusCode == 403 || rest.Response.StatusCode == 404)
-			err = w.repo.retry(ctx, *j, time.Now().Unix(), permanent)
+			var rateLimit discordgo.RateLimitError
+			rejected := errors.As(sendErr, &rest) && rest.Response != nil && rest.Response.StatusCode >= 400 && rest.Response.StatusCode < 500 && rest.Response.StatusCode != 408
+			permanent := rejected && rest.Response.StatusCode != 429
+			if j.Status == "sending" && !rejected && !errors.As(sendErr, &rateLimit) {
+				err = w.repo.markUnknown(ctx, *j)
+			} else {
+				err = w.repo.retry(ctx, *j, time.Now().Unix(), permanent)
+			}
 			// Avoid writing private reminder text or REST response bodies into logs.
 			slog.Warn("reminder delivery failed", "id", j.ID, "attempt", j.Attempts, "permanent", permanent)
 		}

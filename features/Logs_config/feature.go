@@ -31,7 +31,7 @@ func New(d feature.Dependencies) feature.Module {
 							Description: "ประเภท Log ที่ต้องการตั้งค่า",
 							Required:    false,
 							Choices: []*discordgo.ApplicationCommandOptionChoice{
-								{Name: "all (ทุกประเภทในห้องเดียว)", Value: "all"},
+								{Name: "all (ตั้งค่าบันทึกทั่วไปแยกจาก Ticket)", Value: "all"},
 								{Name: "mod (บันทึก ban/kick/timeout/warn)", Value: "mod"},
 								{Name: "ticket (บันทึกประวัติ ticket)", Value: "ticket"},
 								{Name: "voice (เข้า/ออก/ย้ายห้องเสียง)", Value: "voice"},
@@ -112,7 +112,7 @@ func (h *handler) configure(ctx context.Context, s *discordgo.Session, guild str
 			return "", err
 		}
 		if logType == "all" {
-			return fmt.Sprintf("ตั้งค่าช่องบันทึก Log ทุกประเภทเป็น <#%s> สำเร็จ", ch.ID), nil
+			return fmt.Sprintf("ตั้งค่าช่องบันทึก Log ทั่วไปเป็น <#%s> สำเร็จ", ch.ID), nil
 		}
 		return fmt.Sprintf("ตั้งค่าช่องบันทึก Log สำหรับ **%s** เป็น <#%s> สำเร็จ", logType, ch.ID), nil
 

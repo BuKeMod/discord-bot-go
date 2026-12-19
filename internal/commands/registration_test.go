@@ -1,14 +1,15 @@
 package commands
 
 import (
-	"context"
 	"encoding/json"
 	"github.com/bwmarrin/discordgo"
 	"io"
 	"net/http"
+	"path/filepath"
 	"personal-discord-bot/features"
 	"personal-discord-bot/internal/config"
 	"personal-discord-bot/internal/feature"
+	"personal-discord-bot/internal/storage"
 	"strings"
 	"testing"
 )
@@ -33,10 +34,15 @@ func TestRegisterScopes(t *testing.T) {
 			if err := json.Unmarshal(b, &defs); err != nil {
 				t.Fatal(err)
 			}
+			seen := map[string]bool{}
 			for _, def := range defs {
-				if def.Name == "role" || def.Name == "roleconfig" {
-					t.Fatal("disabled role registered")
+				if seen[def.Name] {
+					t.Fatal("duplicate command", def.Name)
 				}
+				seen[def.Name] = true
+			}
+			if len(defs) > 0 && (!seen["role"] || !seen["roleconfig"]) {
+				t.Fatal("missing guild-controlled roles")
 			}
 
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("[]"))}, nil
@@ -68,19 +74,21 @@ func TestDisabledRolesFailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{Registry: registry}
+	store, err := storage.Open(filepath.Join(t.TempDir(), "roles.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
 	for _, name := range []string{"role", "roleconfig"} {
-		i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{Type: discordgo.InteractionApplicationCommand, Data: discordgo.ApplicationCommandInteractionData{Name: name}}}
-		msg, err := h.execute(context.Background(), nil, i)
-		if err != nil || msg != "คำสั่งนี้ไม่ได้เปิดใช้งาน" {
-			t.Fatal(msg, err)
+		if group := registry.CommandGroup(name); group != "roles" || store.IsModuleEnabled(t.Context(), "g", group) {
+			t.Fatal("role must be disabled by default", name)
 		}
 	}
 	enabled, err := features.New(feature.Dependencies{Config: config.Config{RolesEnabled: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(enabled.Definitions()) != len(registry.Definitions())+2 {
+	if len(enabled.Definitions()) != len(registry.Definitions()) {
 		t.Fatal("unexpected command count")
 	}
 }

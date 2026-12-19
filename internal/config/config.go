@@ -4,10 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/joho/godotenv"
+	"personal-discord-bot/internal/guildmodule"
 )
 
 type Config struct {
@@ -20,9 +22,12 @@ type Config struct {
 	GlobalCommands           bool
 	MultiGuild               bool
 	BotStatus                string
+	Warnings                 []string
+	AllowedGuilds            []string
+	DeniedModules            map[string][]string
 }
 
-var ErrCredentials = errors.New("ต้องระบุ DISCORD_TOKEN และ DISCORD_GUILD_ID สำหรับเซิร์ฟเวอร์เดียว ลองเปิดใน terminal ด้วย -setup หรือกำหนดค่าใน .env")
+var ErrCredentials = errors.New("ต้องระบุ DISCORD_TOKEN และหากจำกัดเซิร์ฟเวอร์เดียวให้ตรวจ DISCORD_GUILD_ID ลองเปิดใน terminal ด้วย -setup หรือกำหนดค่าใน .env")
 
 func Load() (Config, error) {
 	values, err := readOptional(".env")
@@ -46,7 +51,14 @@ func Load() (Config, error) {
 			}
 		}
 	}
-	return parse(lookup)
+	if err := validateFileConfigKeys(values); err != nil {
+		return Config{}, err
+	}
+	_, fromFile := values["DISCORD_GUILD_ID"]
+	_, fromEnv := os.LookupEnv("DISCORD_GUILD_ID")
+	c, err := parseScope(lookup, fromFile || fromEnv)
+	c.Warnings = fileWarnings(values)
+	return c, err
 }
 
 func readOptional(path string) (map[string]string, error) {
@@ -71,10 +83,57 @@ func LoadFile(path string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("invalid .env syntax in %s", path)
 	}
-	return parse(func(name string) string { return values[name] })
+	if err := validateFileConfigKeys(values); err != nil {
+		return Config{}, err
+	}
+	c, err := parseFileValues(values)
+	c.Warnings = fileWarnings(values)
+	return c, err
 }
 
-func parse(getenv func(string) string) (Config, error) {
+// Warn about possible misspellings while allowing additional deployment settings.
+func fileWarnings(values map[string]string) []string {
+	var warnings []string
+	for key := range values {
+		switch key {
+		case "DISCORD_TOKEN", "DISCORD_GUILD_ID", "DB_PATH", "WELCOME_ENABLED",
+			"MEMBER_LOGS_ENABLED", "MESSAGE_LOGS_ENABLED", "TICKET_TRANSCRIPTS_ENABLED",
+			"ROLES_ENABLED", "GLOBAL_COMMANDS", "MULTI_GUILD", "BOT_STATUS",
+			"BOT_ALLOWED_GUILDS", "BOT_DENIED_MODULES":
+			continue
+		}
+		for _, prefix := range []string{"DISCORD_", "TICKET_", "MEMBER_LOGS_", "MESSAGE_LOGS_", "WELCOME_", "ROLES_"} {
+			if strings.HasPrefix(key, prefix) {
+				warnings = append(warnings, key)
+				break
+			}
+		}
+	}
+	sort.Strings(warnings)
+	return warnings
+}
+
+func validateFileConfigKeys(values map[string]string) error {
+	for key := range values {
+		for _, prefix := range []string{"DISCORD_GUILD_", "BOT_ALLOWED_", "BOT_DENIED_"} {
+			if strings.HasPrefix(key, prefix) {
+				switch key {
+				case "DISCORD_GUILD_ID", "BOT_ALLOWED_GUILDS", "BOT_DENIED_MODULES":
+					// Recognized keys in these namespaces.
+				default:
+					return fmt.Errorf("unknown configuration key %s", key)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func parseFileValues(values map[string]string) (Config, error) {
+	_, explicit := values["DISCORD_GUILD_ID"]
+	return parseScope(func(name string) string { return values[name] }, explicit)
+}
+func parseScope(getenv func(string) string, guildConfigured bool) (Config, error) {
 	c := Config{Token: strings.TrimSpace(getenv("DISCORD_TOKEN")), GuildID: strings.TrimSpace(getenv("DISCORD_GUILD_ID")), DBPath: getenv("DB_PATH")}
 	var err error
 	if value := getenv("MULTI_GUILD"); value != "" {
@@ -82,12 +141,50 @@ func parse(getenv func(string) string) (Config, error) {
 		if err != nil {
 			return c, fmt.Errorf("MULTI_GUILD must be true or false")
 		}
+	} else {
+		// A configured legacy guild keeps the old single-guild behavior.
+		// New token-only installs default to multi-guild.
+		c.MultiGuild = !guildConfigured
+		if guildConfigured && !Snowflake(c.GuildID) {
+			return c, ErrCredentials
+		}
 	}
 	if c.Token == "" {
 		return c, ErrCredentials
 	}
+	if value := strings.TrimSpace(getenv("BOT_ALLOWED_GUILDS")); value != "" {
+		for _, id := range strings.Split(value, ",") {
+			id = strings.TrimSpace(id)
+			if !Snowflake(id) {
+				return c, fmt.Errorf("BOT_ALLOWED_GUILDS contains invalid guild ID")
+			}
+			c.AllowedGuilds = append(c.AllowedGuilds, id)
+		}
+	}
+	c.DeniedModules = make(map[string][]string)
+	if value := strings.TrimSpace(getenv("BOT_DENIED_MODULES")); value != "" {
+		for _, entry := range strings.Split(value, ",") {
+			parts := strings.Split(strings.TrimSpace(entry), ":")
+			if len(parts) != 2 || !Snowflake(parts[0]) || !validDeniedModule(parts[1]) {
+				return c, fmt.Errorf("BOT_DENIED_MODULES entries must be GUILD_ID:module with valid IDs and modules")
+			}
+			c.DeniedModules[parts[0]] = append(c.DeniedModules[parts[0]], parts[1])
+		}
+	}
 	if !c.MultiGuild && !Snowflake(c.GuildID) {
 		return c, ErrCredentials
+	}
+	if !c.MultiGuild && len(c.AllowedGuilds) > 0 {
+		allowedLegacyGuild := false
+		for _, guild := range c.AllowedGuilds {
+			if guild == c.GuildID {
+				allowedLegacyGuild = true
+				break
+			}
+		}
+		if !allowedLegacyGuild {
+			return c, fmt.Errorf("BOT_ALLOWED_GUILDS must include DISCORD_GUILD_ID in single-guild mode")
+		}
 	}
 	if c.DBPath == "" {
 		c.DBPath = "data/bot.db"
@@ -135,6 +232,18 @@ func parse(getenv func(string) string) (Config, error) {
 		c.BotStatus = "/help"
 	}
 	return c, nil
+}
+
+func validDeniedModule(key string) bool {
+	if _, ok := guildmodule.Lookup(key); ok {
+		return true
+	}
+	switch key {
+	case "member_logs", "message_logs", "ticket_transcripts", "ticket_no_archive":
+		return true
+	default:
+		return false
+	}
 }
 
 func Snowflake(s string) bool {

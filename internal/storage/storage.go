@@ -6,12 +6,21 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 
 	_ "modernc.org/sqlite"
 	"personal-discord-bot/internal/guildmodule"
 )
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db                 *sql.DB
+	seeded             sync.Map
+	allowedGuilds      map[string]struct{}
+	deniedGroups       map[string]map[string]struct{}
+	configuredDefaults map[string]bool
+	configured         bool
+	legacyMulti        bool
+}
 type Welcome struct{ Channel, Message string }
 
 func Open(path string) (*Store, error) {
@@ -49,6 +58,110 @@ func Open(path string) (*Store, error) {
 	return &Store{db: db}, nil
 }
 func (s *Store) Close() error { return s.db.Close() }
+
+// ConfigureGuilds installs process-wide guild and group access rules. Call once before serving.
+func (s *Store) ConfigureGuilds(allowed []string, denied map[string][]string, defaults map[string]bool) {
+	s.configureGuilds(allowed, denied, defaults, false)
+}
+
+// ConfigureMultiGuilds restricts legacy settings to guilds with existing data.
+func (s *Store) ConfigureMultiGuilds(allowed []string, denied map[string][]string, defaults map[string]bool) {
+	s.configureGuilds(allowed, denied, defaults, true)
+}
+
+func (s *Store) configureGuilds(allowed []string, denied map[string][]string, defaults map[string]bool, legacyMulti bool) {
+	allowedSet := make(map[string]struct{}, len(allowed))
+	for _, guild := range allowed {
+		allowedSet[guild] = struct{}{}
+	}
+	deniedSet := make(map[string]map[string]struct{}, len(denied))
+	for guild, groups := range denied {
+		set := make(map[string]struct{}, len(groups))
+		for _, group := range groups {
+			set[group] = struct{}{}
+		}
+		deniedSet[guild] = set
+	}
+	defaultSet := make(map[string]bool, len(defaults))
+	for key, value := range defaults {
+		defaultSet[key] = value
+	}
+	if s.configured {
+		return
+	}
+	s.allowedGuilds, s.deniedGroups, s.configuredDefaults = allowedSet, deniedSet, defaultSet
+	s.configured = true
+	s.legacyMulti = legacyMulti
+}
+
+func (s *Store) GuildAllowed(guild string) bool {
+	if s == nil || guild == "" {
+		return false
+	}
+	if len(s.allowedGuilds) == 0 {
+		return true
+	}
+	_, ok := s.allowedGuilds[guild]
+	return ok
+}
+
+func (s *Store) GroupAllowed(guild, group string) bool {
+	if !s.GuildAllowed(guild) {
+		return false
+	}
+	_, denied := s.deniedGroups[guild][group]
+	if denied {
+		return false
+	}
+	if group == "message_logs" || group == "member_logs" {
+		_, denied = s.deniedGroups[guild]["logs"]
+	}
+	if group == "ticket_transcripts" || group == "ticket_no_archive" {
+		_, denied = s.deniedGroups[guild]["tickets"]
+	}
+	return !denied
+}
+
+func (s *Store) insertConfiguredDefaults(ctx context.Context, guild string) error {
+	defaults := s.configuredDefaults
+	if _, ok := s.seeded.Load(guild); ok || len(defaults) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// A legacy multi-guild ENV describes the existing installation. Never
+	// opt a newly invited guild into data collection on that basis alone.
+	var existing bool
+	if s.legacyMulti {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM guild_modules WHERE guild=? UNION ALL
+			SELECT 1 FROM welcome WHERE guild=? UNION ALL
+			SELECT 1 FROM log_channels WHERE guild=? UNION ALL
+			SELECT 1 FROM ticket_config WHERE guild=? UNION ALL
+			SELECT 1 FROM tickets WHERE guild=?)`, guild, guild, guild, guild, guild).Scan(&existing); err != nil {
+			return err
+		}
+	} else {
+		existing = true
+	}
+	for key, value := range defaults {
+		v := 0
+		if value && existing {
+			v = 1
+		}
+		if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO guild_modules(guild,module,enabled) VALUES(?,?,?)", guild, key, v); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.seeded.Store(guild, true)
+	return nil
+}
 func (s *Store) Welcome(ctx context.Context, guild string) (Welcome, error) {
 	var w Welcome
 	err := s.db.QueryRowContext(ctx, "SELECT channel,message FROM welcome WHERE guild=?", guild).Scan(&w.Channel, &w.Message)
@@ -78,12 +191,7 @@ func (s *Store) Allowed(ctx context.Context, guild, role string) (bool, error) {
 // TicketLogTarget is shared by the setup panel and transcript delivery.
 // An empty result means delivery to the ticket owner's DM.
 func TicketLogTarget(logs map[string]string) string {
-	for _, kind := range []string{"ticket", "mod", "all"} {
-		if id := logs[kind]; id != "" {
-			return id
-		}
-	}
-	return ""
+	return logs["ticket"]
 }
 
 func (s *Store) LogChannel(ctx context.Context, guild, logType string) (string, error) {
@@ -102,7 +210,7 @@ func (s *Store) SetGeneralLogChannel(ctx context.Context, guild, channel string)
 
 func (s *Store) SetLogChannel(ctx context.Context, guild, logType, channel string) error {
 	if logType == "all" {
-		return s.setLogChannels(ctx, guild, channel, "voice", "message", "member", "mod", "ticket")
+		return s.SetGeneralLogChannel(ctx, guild, channel)
 	}
 	return s.setLogChannels(ctx, guild, channel, logType)
 }
@@ -161,21 +269,23 @@ func (s *Store) AddWarn(ctx context.Context, id, guild, user, mod, reason string
 	return err
 }
 
-func (s *Store) ListWarns(ctx context.Context, guild, user string) ([]Warn, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id, guild, user, moderator, reason, created_at FROM warns WHERE guild=? AND user=? ORDER BY created_at DESC", guild, user)
+func (s *Store) ListWarns(ctx context.Context, guild, user string, limit, offset int64) ([]Warn, int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,guild,user,moderator,reason,created_at,COUNT(*) OVER ()
+		FROM warns WHERE guild=? AND user=? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`, guild, user, limit, offset)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	var list []Warn
+	var total int64
 	for rows.Next() {
 		var w Warn
-		if err := rows.Scan(&w.ID, &w.Guild, &w.User, &w.Moderator, &w.Reason, &w.CreatedAt); err != nil {
-			return nil, err
+		if err := rows.Scan(&w.ID, &w.Guild, &w.User, &w.Moderator, &w.Reason, &w.CreatedAt, &total); err != nil {
+			return nil, 0, err
 		}
 		list = append(list, w)
 	}
-	return list, rows.Err()
+	return list, total, rows.Err()
 }
 
 func (s *Store) RemoveWarn(ctx context.Context, guild, id string) (bool, error) {
@@ -210,6 +320,17 @@ ON CONFLICT(guild) DO UPDATE SET category=excluded.category, support_role=exclud
 	return err
 }
 
+// UpdateTicketPanelConfig applies only options supplied when posting a panel.
+func (s *Store) UpdateTicketPanelConfig(ctx context.Context, guild, category, supportRole string) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO ticket_config(guild, category, support_role, ticket_counter)
+VALUES(?,?,?,0)
+ON CONFLICT(guild) DO UPDATE SET
+ category=COALESCE(NULLIF(excluded.category,''),ticket_config.category),
+ support_role=COALESCE(NULLIF(excluded.support_role,''),ticket_config.support_role);`, guild, category, supportRole)
+	return err
+}
+
 func (s *Store) NextTicketNumber(ctx context.Context, guild string) (int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -241,7 +362,15 @@ type TicketInfo struct {
 }
 
 func (s *Store) CreateTicket(ctx context.Context, channelID, guild, ownerID string, num int, createdAt int64) error {
-	_, err := s.db.ExecContext(ctx, "INSERT INTO tickets(channel_id, guild, owner_id, ticket_num, status, created_at) VALUES(?,?,?,?, 'open', ?)", channelID, guild, ownerID, num, createdAt)
+	result, err := s.db.ExecContext(ctx, `INSERT INTO tickets(channel_id,guild,owner_id,ticket_num,status,created_at)
+		SELECT ?,?,?,?,'open',? WHERE NOT EXISTS (SELECT 1 FROM tickets WHERE guild=? AND owner_id=? AND status='open')`, channelID, guild, ownerID, num, createdAt, guild, ownerID)
+	if err != nil {
+		return err
+	}
+	inserted, err := result.RowsAffected()
+	if err == nil && inserted != 1 {
+		return errors.New("owner already has an open ticket")
+	}
 	return err
 }
 
@@ -280,9 +409,18 @@ func (s *Store) ModuleEnabled(ctx context.Context, guild, module string) (bool, 
 	if guild == "" {
 		return false, errors.New("guild is required")
 	}
+	if !s.GroupAllowed(guild, module) {
+		return false, nil
+	}
+	if err := s.insertConfiguredDefaults(ctx, guild); err != nil {
+		return false, err
+	}
 	var enabled int
 	err := s.db.QueryRowContext(ctx, "SELECT enabled FROM guild_modules WHERE guild=? AND module=?", guild, module).Scan(&enabled)
 	if err == sql.ErrNoRows {
+		if module == "ticket_no_archive" || module == "member_logs" || module == "message_logs" {
+			return false, nil
+		}
 		group, ok := guildmodule.Lookup(module)
 		return !ok || group.DefaultEnabled, nil
 	}
@@ -298,6 +436,18 @@ func (s *Store) IsModuleEnabled(ctx context.Context, guild, module string) bool 
 	return err == nil && enabled
 }
 
+// SetTicketPolicy records an explicit administrator choice. A missing intent,
+// a failed read or a disabled transcript flag never grants permission to delete.
+func (s *Store) SetTicketPolicy(ctx context.Context, guild string, archive bool) error {
+	if !s.GroupAllowed(guild, "ticket_transcripts") || (!archive && !s.GroupAllowed(guild, "ticket_no_archive")) {
+		return errors.New("ticket policy restricted by owner")
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO guild_modules(guild,module,enabled)
+	VALUES (?, 'ticket_transcripts', ?), (?, 'ticket_no_archive', ?)
+	ON CONFLICT(guild,module) DO UPDATE SET enabled=excluded.enabled`, guild, archive, guild, !archive)
+	return err
+}
+
 // SetModuleEnabled updates the toggle status of a module for a guild.
 func (s *Store) SetModuleEnabled(ctx context.Context, guild, module string, enabled bool) error {
 	if s == nil || s.db == nil {
@@ -305,6 +455,9 @@ func (s *Store) SetModuleEnabled(ctx context.Context, guild, module string, enab
 	}
 	if guild == "" {
 		return errors.New("guild is required")
+	}
+	if !s.GroupAllowed(guild, module) {
+		return nil
 	}
 	val := 0
 	if enabled {
@@ -321,6 +474,12 @@ func (s *Store) ToggleModuleEnabled(ctx context.Context, guild, module string) (
 	}
 	if guild == "" {
 		return false, errors.New("guild is required")
+	}
+	if !s.GroupAllowed(guild, module) {
+		return false, nil
+	}
+	if err := s.insertConfiguredDefaults(ctx, guild); err != nil {
+		return false, err
 	}
 	initial := 0
 	group, ok := guildmodule.Lookup(module)
@@ -342,6 +501,12 @@ func (s *Store) SetGuildModulesEnabled(ctx context.Context, guild string, enable
 	if guild == "" {
 		return errors.New("guild is required")
 	}
+	if !s.GuildAllowed(guild) {
+		return nil
+	}
+	if err := s.insertConfiguredDefaults(ctx, guild); err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -357,6 +522,9 @@ func (s *Store) SetGuildModulesEnabled(ctx context.Context, guild string, enable
 	}
 	defer stmt.Close()
 	for _, group := range guildmodule.Groups() {
+		if !s.GroupAllowed(guild, group.Key) {
+			continue
+		}
 		if _, err = stmt.ExecContext(ctx, guild, group.Key, value); err != nil {
 			return err
 		}
@@ -373,6 +541,15 @@ func (s *Store) GetGuildModules(ctx context.Context, guild string) (map[string]b
 	if s == nil || s.db == nil || guild == "" {
 		return res, errors.New("storage unavailable or guild is required")
 	}
+	if !s.GuildAllowed(guild) {
+		for key := range res {
+			res[key] = false
+		}
+		return res, nil
+	}
+	if err := s.insertConfiguredDefaults(ctx, guild); err != nil {
+		return res, err
+	}
 	rows, err := s.db.QueryContext(ctx, "SELECT module, enabled FROM guild_modules WHERE guild=?", guild)
 	if err != nil {
 		return res, err
@@ -386,5 +563,13 @@ func (s *Store) GetGuildModules(ctx context.Context, guild string) (map[string]b
 		}
 		res[mod] = (en == 1)
 	}
-	return res, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for key := range res {
+		if !s.GroupAllowed(guild, key) {
+			res[key] = false
+		}
+	}
+	return res, nil
 }

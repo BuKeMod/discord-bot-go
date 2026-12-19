@@ -17,11 +17,11 @@ import (
 )
 
 func TestGateDrainsAndRejects(t *testing.T) {
-	var g gate
+	g := newGate("shutdown-test", 1, 1)
 	started := make(chan struct{})
 	release := make(chan struct{})
 	done := make(chan struct{})
-	go g.run(func() { close(started); <-release; close(done) })
+	g.run("fixture", func() { close(started); <-release; close(done) })
 	<-started
 	stopped := make(chan struct{})
 	go func() { g.stop(); close(stopped) }()
@@ -32,18 +32,25 @@ func TestGateDrainsAndRejects(t *testing.T) {
 	default:
 		t.Fatal("shutdown did not drain handler")
 	}
-	g.run(func() { t.Fatal("accepted work after shutdown") })
+	if g.run("fixture", func() {}) {
+		t.Fatal("accepted work after shutdown")
+	}
 }
 
-func TestSyncCommandsRegistersGuildAndStartsGateway(t *testing.T) {
-	for _, mode := range []string{"explicit", "first", "restart"} {
+func TestSyncCommandsRegistersExpectedScopeAndStartsGateway(t *testing.T) {
+	for _, mode := range []string{"explicit", "first", "restart", "doctor", "no-ack"} {
 		t.Run(mode, func(t *testing.T) { testGateway(t, mode) })
 	}
 }
 func testGateway(t *testing.T, mode string) {
 	freshDir(t)
 	const guildID = "123456789012345678"
+	commandPath := "/api/v10/applications/987654321098765432/guilds/" + guildID + "/commands"
+	if mode == "first" {
+		commandPath = "/api/v10/applications/987654321098765432/commands"
+	}
 	var gatewayStarted atomic.Bool
+	doctor := mode == "doctor" || mode == "no-ack"
 	registered := make(chan []discordgo.ApplicationCommand, 1)
 	upgrader := websocket.Upgrader{}
 	sendPing := make(chan struct{})
@@ -51,7 +58,12 @@ func testGateway(t *testing.T, mode string) {
 	oldAPI, oldHooks := discordgo.EndpointAPI, discordgo.EndpointWebhooks
 	defer func() { discordgo.EndpointAPI, discordgo.EndpointWebhooks = oldAPI, oldHooks }()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if doctor && r.Method != "GET" {
+			t.Error("doctor attempted a Discord write")
+		}
 		switch {
+		case r.URL.Path == "/api/v10/applications/@me":
+			io.WriteString(w, `{"flags":0}`)
 		case r.URL.Path == "/api/v10/guilds/"+guildID:
 			_, _ = io.WriteString(w, `{"id":"123456789012345678"}`)
 		case r.URL.Path == "/api/v10/users/@me":
@@ -69,6 +81,20 @@ func testGateway(t *testing.T, mode string) {
 			_ = conn.WriteJSON(map[string]any{"op": 10, "d": map[string]any{"heartbeat_interval": 60000}})
 			_, _, _ = conn.ReadMessage()
 			_ = conn.WriteJSON(map[string]any{"op": 0, "s": 1, "t": "READY", "d": map[string]any{"v": 9, "user": map[string]string{"id": "987654321098765432", "username": "test-bot", "discriminator": "0001"}, "session_id": "test-session", "guilds": []any{}}})
+			if doctor {
+				var beat struct {
+					Op int `json:"op"`
+				}
+				if err := conn.ReadJSON(&beat); err != nil || beat.Op != 1 {
+					t.Errorf("expected heartbeat: %v", err)
+					return
+				}
+				if mode == "doctor" {
+					_ = conn.WriteJSON(map[string]any{"op": 11, "d": nil})
+				}
+				_, _, _ = conn.ReadMessage()
+				return
+			}
 			select {
 			case <-sendPing:
 			case <-time.After(6 * time.Second):
@@ -96,9 +122,9 @@ func testGateway(t *testing.T, mode string) {
 			}
 			pong <- edit.Embeds[0].Title
 			io.WriteString(w, "{}")
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v10/applications/987654321098765432/guilds/"+guildID+"/commands":
+		case r.Method == http.MethodGet && r.URL.Path == commandPath:
 			io.WriteString(w, "[]")
-		case r.Method == http.MethodPut && r.URL.Path == "/api/v10/applications/987654321098765432/guilds/"+guildID+"/commands":
+		case r.Method == http.MethodPut && r.URL.Path == commandPath:
 			if !gatewayStarted.Load() {
 				http.Error(w, "gateway has not started", http.StatusConflict)
 				return
@@ -137,6 +163,21 @@ func testGateway(t *testing.T, mode string) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	if doctor {
+		if mode == "no-ack" {
+			var stop context.CancelFunc
+			ctx, stop = context.WithTimeout(ctx, 900*time.Millisecond)
+			defer stop()
+		}
+		err := run(ctx, []string{"-doctor", "-env-file", config})
+		if !gatewayStarted.Load() || (err == nil) != (mode == "doctor") {
+			t.Fatal("unexpected diagnostic", mode, err)
+		}
+		if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+			t.Fatal("doctor created database")
+		}
+		return
+	}
 	done := make(chan error, 1)
 	if mode == "restart" {
 		if err := os.Rename(config, ".env"); err != nil {
@@ -155,7 +196,7 @@ func testGateway(t *testing.T, mode string) {
 			if secret {
 				return "fake-token", nil
 			}
-			return guildID, nil
+			return "", os.ErrInvalid
 		})
 	}()
 	select {
@@ -175,7 +216,7 @@ func testGateway(t *testing.T, mode string) {
 	case err := <-done:
 		t.Fatalf("run returned before registering commands: %v", err)
 	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for guild command registration")
+		t.Fatal("timed out waiting for command registration")
 	}
 	close(sendPing)
 	select {

@@ -11,6 +11,39 @@ import (
 	"personal-discord-bot/internal/storage"
 )
 
+func TestVoiceTotalsSurviveOpeningExistingDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "existing.db")
+	initial, err := storage.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := &module{Dependencies: structDependencies(initial)}
+	if err := first.migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := initial.SQL().Exec("INSERT INTO voice_activity VALUES ('g','u',120,123)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := initial.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := storage.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	upgraded := &module{Dependencies: structDependencies(reopened), pending: make(map[string]pendingDuration)}
+	if err := upgraded.migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := upgraded.saveDuration("g", "u", 30, 456); err != nil {
+		t.Fatal(err)
+	}
+	if got := storedSeconds(t, reopened, "g", "u"); got != 150 {
+		t.Fatalf("voice totals after restart = %d, want 150", got)
+	}
+}
+
 func voiceModule(t *testing.T) (*module, *storage.Store) {
 	t.Helper()
 	s, err := storage.Open(filepath.Join(t.TempDir(), "voice.db"))
@@ -107,6 +140,40 @@ func TestShutdownFlushesActiveSessions(t *testing.T) {
 	}
 	if len(m.active) != 0 {
 		t.Fatal("successfully flushed session remained active")
+	}
+}
+
+func TestCheckpointSurvivesRestartAndDoesNotDoubleCountAfterFailedWrite(t *testing.T) {
+	m, s := voiceModule(t)
+	start := time.Now()
+	m.active["g:u"] = activeUser{guildID: "g", userID: "u", channelID: "room", joinedAt: start}
+	m.checkpointActive(start.Add(15 * time.Second))
+	if got := storedSeconds(t, s, "g", "u"); got != 15 {
+		t.Fatal(got)
+	}
+	if _, err := s.SQL().Exec(`CREATE TRIGGER fail_checkpoint BEFORE UPDATE ON voice_activity BEGIN SELECT RAISE(ABORT,'fixture'); END`); err != nil {
+		t.Fatal(err)
+	}
+	m.checkpointActive(start.Add(30 * time.Second))
+	if _, err := s.SQL().Exec(`DROP TRIGGER fail_checkpoint`); err != nil {
+		t.Fatal(err)
+	}
+	m.checkpointActive(start.Add(45 * time.Second))
+	m.retryPending()
+	if got := storedSeconds(t, s, "g", "u"); got != 45 {
+		t.Fatalf("checkpoint was lost or counted twice: %d", got)
+	}
+	// The process stops without calling flush; a fresh module resumes from a live observation only.
+	restarted := &module{Dependencies: structDependencies(s), active: map[string]activeUser{}, pending: map[string]pendingDuration{}}
+	session, _ := discordgo.New("Bot test")
+	session.DataReady = true
+	if err := session.State.GuildAdd(&discordgo.Guild{ID: "g", VoiceStates: []*discordgo.VoiceState{{GuildID: "g", UserID: "u", ChannelID: "room"}}}); err != nil {
+		t.Fatal(err)
+	}
+	restarted.syncVoiceState(t.Context(), session, start.Add(100*time.Second))
+	restarted.checkpointActive(start.Add(115 * time.Second))
+	if got := storedSeconds(t, s, "g", "u"); got != 60 {
+		t.Fatalf("recovery counted time while offline: %d", got)
 	}
 }
 

@@ -25,7 +25,7 @@ func TestReleaseFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"README.md", "setup-preview.svg", "LICENSE", "scripts/install.sh", "scripts/update.sh", "deploy/discord-bot.service"} {
+	for _, name := range []string{"README.md", "setup-preview.svg", "LICENSE", "docs/installation.md", "docs/usage.md", "docs/maintenance.md", "docs/development.md", "scripts/install.sh", "scripts/update.sh", "scripts/get.sh", "deploy/discord-bot.service"} {
 		write(name, "fixture")
 	}
 	write(".env", "private")
@@ -36,7 +36,7 @@ func TestReleaseFiles(t *testing.T) {
 	}
 	write(".env.example", "DISCORD_TOKEN=\nDISCORD_GUILD_ID=\n")
 	files, err := releaseFiles()
-	if err != nil || len(files) != 7 {
+	if err != nil || len(files) != 12 {
 		t.Fatal(err, len(files))
 	}
 	for _, f := range files {

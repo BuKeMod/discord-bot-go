@@ -2,10 +2,12 @@ package utility_party
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/bwmarrin/discordgo"
 	"personal-discord-bot/internal/feature"
@@ -35,7 +37,7 @@ func New(d feature.Dependencies) feature.Module {
 				return fmt.Errorf("Utility_party requires SQLite")
 			}
 			h.repo = &repository{db: h.Store.SQL()}
-			h.worker = &worker{repo: h.repo}
+			h.worker = &worker{repo: h.repo, store: h.Store, botID: h.BotID}
 			if err := h.repo.migrate(ctx); err != nil {
 				return err
 			}
@@ -155,7 +157,7 @@ func (h *handler) executeCommand(ctx context.Context, s *discordgo.Session, i *d
 		Note:       note,
 		CreatedAt:  now,
 		ExpiresAt:  expiresAt,
-		Status:     "open",
+		Status:     "publishing",
 	}
 
 	partyID, err := h.getRepo().createParty(ctx, party)
@@ -163,21 +165,36 @@ func (h *handler) executeCommand(ctx context.Context, s *discordgo.Session, i *d
 		return "", fmt.Errorf("ไม่สามารถสร้างตี้ในฐานข้อมูลได้: %w", err)
 	}
 
-	members, _ := h.getRepo().getMembers(ctx, partyID)
+	unlock := h.getRepo().lockParty(partyID)
+	defer unlock()
+	members := []PartyMember{{UserID: party.HostID, Role: "main"}}
+	party.Status = "open"
 
 	embed := buildPartyEmbed(party, members)
 	components := buildPartyComponents(partyID, false)
 
 	msg, err := s.ChannelMessageSendComplex(i.ChannelID, &discordgo.MessageSend{
-		Content:    fmt.Sprintf("📢 <@%s> ได้เปิดตี้ **%s** กดปุ่มด้านล่างเพื่อร่วมเล่นกันเลย!", party.HostID, party.Game),
-		Embeds:     []*discordgo.MessageEmbed{embed},
-		Components: components,
-	}, discordgo.WithContext(ctx))
+		Content:         fmt.Sprintf("📢 <@%s> ได้เปิดตี้ **%s** กดปุ่มด้านล่างเพื่อร่วมเล่นกันเลย!", party.HostID, party.Game),
+		AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}, Users: []string{party.HostID}},
+		Embeds:          []*discordgo.MessageEmbed{embed},
+		Components:      components,
+	}, discordgo.WithContext(ctx), discordgo.WithRestRetries(0))
 	if err != nil {
+		var rest *discordgo.RESTError
+		if errors.As(err, &rest) && rest.Response != nil && rest.Response.StatusCode >= 400 && rest.Response.StatusCode < 500 && rest.Response.StatusCode != 408 {
+			if cleanupErr := h.getRepo().discardPublishing(ctx, partyID); cleanupErr != nil {
+				return "", cleanupErr
+			}
+		}
 		return "", fmt.Errorf("ไม่สามารถส่งการ์ดตี้ในห้องนี้ได้: %w", err)
 	}
 
-	_ = h.getRepo().setMessageID(ctx, partyID, msg.ID)
+	if msg == nil || msg.ID == "" {
+		return "", errors.New("Discord did not return the party card ID")
+	}
+	if err := h.getRepo().setMessageID(ctx, partyID, msg.ID); err != nil {
+		return "", err
+	}
 
 	return fmt.Sprintf("✅ สร้างการ์ดนัดเล่นเกม **%s** สำเร็จแล้ว: https://discord.com/channels/%s/%s/%s", game, i.GuildID, i.ChannelID, msg.ID), nil
 }
@@ -199,8 +216,10 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 		return false, nil
 	}
 
+	unlock := h.getRepo().lockParty(partyID)
+	defer unlock()
 	party, err := h.getRepo().getParty(ctx, partyID)
-	if err != nil || party == nil {
+	if err != nil || party == nil || party.GuildID != i.GuildID {
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
@@ -211,9 +230,18 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 		return true, nil
 	}
 
+	if i.Member == nil || i.Member.User == nil {
+		return true, nil
+	}
 	userID := i.Member.User.ID
+	if party.Status == "publishing" && isPublishedPartyCard(i.Message, h.BotID, party) {
+		if err := h.getRepo().setMessageID(ctx, partyID, i.Message.ID); err != nil {
+			return true, err
+		}
+		party.Status = "open"
+	}
 
-	if party.Status == "cancelled" || party.Status == "expired" {
+	if !party.accepting(time.Now().Unix()) {
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
@@ -229,6 +257,9 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 		res, err := h.getRepo().join(ctx, partyID, userID, "main")
 		if err != nil {
 			return true, err
+		}
+		if res.ActionTaken == "party_closed" {
+			return true, partyClosedResponse(s, i)
 		}
 
 		if res.ActionTaken == "main_full" {
@@ -259,32 +290,23 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 			return true, nil
 		}
 
-		// Reload and update
-		updatedParty, _ := h.getRepo().getParty(ctx, partyID)
-		members, _ := h.getRepo().getMembers(ctx, partyID)
-
-		embed := buildPartyEmbed(updatedParty, members)
-		components := buildPartyComponents(partyID, false)
-
-		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseUpdateMessage,
-			Data: &discordgo.InteractionResponseData{
-				Embeds:     []*discordgo.MessageEmbed{embed},
-				Components: components,
-			},
-		})
+		updatedParty, members, err := h.updatePartyCard(ctx, s, i, partyID)
+		if err != nil {
+			return true, err
+		}
 
 		// If party just became full, send mention announcement in channel!
 		if res.IsNowFull {
-			mentions := []string{}
+			mentions, ping := []string{}, []string{}
 			for _, m := range members {
 				if m.Role == "main" {
 					mentions = append(mentions, fmt.Sprintf("<@%s>", m.UserID))
+					ping = append(ping, m.UserID)
 				}
 			}
 			announcement := fmt.Sprintf("🎉 **ตี้ %s คนครบแล้ว!** สมาชิกตัวจริงเตรียมตัวให้พร้อม: %s",
 				updatedParty.Game, strings.Join(mentions, " "))
-			_, _ = s.ChannelMessageSend(updatedParty.ChannelID, announcement)
+			return true, sendPartyNotice(ctx, s, updatedParty.ChannelID, announcement, ping...)
 		}
 
 		return true, nil
@@ -293,6 +315,9 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 		res, err := h.getRepo().join(ctx, partyID, userID, "sub")
 		if err != nil {
 			return true, err
+		}
+		if res.ActionTaken == "party_closed" {
+			return true, partyClosedResponse(s, i)
 		}
 
 		if res.ActionTaken == "already_in_role" {
@@ -306,25 +331,16 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 			return true, nil
 		}
 
-		updatedParty, _ := h.getRepo().getParty(ctx, partyID)
-		members, _ := h.getRepo().getMembers(ctx, partyID)
-
-		embed := buildPartyEmbed(updatedParty, members)
-		components := buildPartyComponents(partyID, false)
-
-		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseUpdateMessage,
-			Data: &discordgo.InteractionResponseData{
-				Embeds:     []*discordgo.MessageEmbed{embed},
-				Components: components,
-			},
-		})
-		return true, nil
+		_, _, err = h.updatePartyCard(ctx, s, i, partyID)
+		return true, err
 
 	case "party_leave":
 		res, err := h.getRepo().leave(ctx, partyID, userID)
 		if err != nil {
 			return true, err
+		}
+		if res.PartyClosed {
+			return true, partyClosedResponse(s, i)
 		}
 
 		if !res.WasMember {
@@ -338,39 +354,18 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 			return true, nil
 		}
 
-		if res.PartyCancelled {
-			party.Status = "cancelled"
-			embed := buildPartyEmbed(party, []PartyMember{})
-			components := buildPartyComponents(partyID, true)
-			_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-				Type: discordgo.InteractionResponseUpdateMessage,
-				Data: &discordgo.InteractionResponseData{
-					Embeds:     []*discordgo.MessageEmbed{embed},
-					Components: components,
-				},
-			})
-			_, _ = s.ChannelMessageSend(party.ChannelID, fmt.Sprintf("🛑 ตี้ **%s** ถูกยกเลิกแล้วเนื่องจากไม่มีสมาชิกเหลืออยู่", party.Game))
-			return true, nil
+		updatedParty, _, err := h.updatePartyCard(ctx, s, i, partyID)
+		if err != nil {
+			return true, err
 		}
-
-		updatedParty, _ := h.getRepo().getParty(ctx, partyID)
-		members, _ := h.getRepo().getMembers(ctx, partyID)
-
-		embed := buildPartyEmbed(updatedParty, members)
-		components := buildPartyComponents(partyID, false)
-
-		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseUpdateMessage,
-			Data: &discordgo.InteractionResponseData{
-				Embeds:     []*discordgo.MessageEmbed{embed},
-				Components: components,
-			},
-		})
+		if res.PartyCancelled {
+			return true, sendPartyNotice(ctx, s, party.ChannelID, fmt.Sprintf("🛑 ตี้ **%s** ถูกยกเลิกแล้วเนื่องจากไม่มีสมาชิกเหลืออยู่", party.Game))
+		}
 
 		// Notify if a sub member was automatically promoted to main
 		if res.PromotedUserID != "" {
-			_, _ = s.ChannelMessageSend(updatedParty.ChannelID,
-				fmt.Sprintf("📢 <@%s> ได้รับการเลื่อนขึ้นเป็นตัวจริงในตี้ **%s** แทนที่ว่างแล้ว!", res.PromotedUserID, updatedParty.Game))
+			return true, sendPartyNotice(ctx, s, updatedParty.ChannelID,
+				fmt.Sprintf("📢 <@%s> ได้รับการเลื่อนขึ้นเป็นตัวจริงในตี้ **%s** แทนที่ว่างแล้ว!", res.PromotedUserID, updatedParty.Game), res.PromotedUserID)
 		}
 
 		return true, nil
@@ -399,26 +394,49 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 			return true, nil
 		}
 
-		_ = h.getRepo().cancel(ctx, partyID)
-		party.Status = "cancelled"
-
-		members, _ := h.getRepo().getMembers(ctx, partyID)
-		embed := buildPartyEmbed(party, members)
-		components := buildPartyComponents(partyID, true) // Disabled
-
-		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseUpdateMessage,
-			Data: &discordgo.InteractionResponseData{
-				Embeds:     []*discordgo.MessageEmbed{embed},
-				Components: components,
-			},
-		})
-
-		_, _ = s.ChannelMessageSend(party.ChannelID, fmt.Sprintf("🛑 ตี้ **%s** ถูกยกเลิกโดย <@%s>", party.Game, userID))
-		return true, nil
+		changed, err := h.getRepo().cancel(ctx, partyID, userID, hasAdmin)
+		if err != nil {
+			return true, err
+		}
+		if !changed {
+			return true, partyClosedResponse(s, i)
+		}
+		if _, _, err := h.updatePartyCard(ctx, s, i, partyID); err != nil {
+			return true, err
+		}
+		return true, sendPartyNotice(ctx, s, party.ChannelID, fmt.Sprintf("🛑 ตี้ **%s** ถูกยกเลิกโดย <@%s>", party.Game, userID), userID)
 	}
 
 	return false, nil
+}
+
+func partyClosedResponse(s *discordgo.Session, i *discordgo.InteractionCreate) error {
+	return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{Content: "ตี้นี้ปิดรับสมัครแล้ว หรือสิทธิ์ของคุณเปลี่ยนไป", Flags: discordgo.MessageFlagsEphemeral}})
+}
+
+func sendPartyNotice(ctx context.Context, s *discordgo.Session, channel, content string, users ...string) error {
+	_, err := s.ChannelMessageSendComplex(channel, &discordgo.MessageSend{Content: content,
+		AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}, Users: users}}, discordgo.WithContext(ctx))
+	return err
+}
+
+func (h *handler) updatePartyCard(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate, id int64) (*Party, []PartyMember, error) {
+	p, err := h.getRepo().getParty(ctx, id)
+	if err != nil || p == nil {
+		return nil, nil, errors.New("party card state unavailable")
+	}
+	members, err := h.getRepo().getMembers(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	err = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseUpdateMessage,
+		Data: &discordgo.InteractionResponseData{Embeds: []*discordgo.MessageEmbed{buildPartyEmbed(p, members)},
+			Components: buildPartyComponents(id, !p.accepting(time.Now().Unix()))}}, discordgo.WithContext(ctx))
+	if err == nil {
+		err = h.getRepo().clearCardUpdate(ctx, id)
+	}
+	return p, members, err
 }
 
 func buildPartyEmbed(p *Party, members []PartyMember) *discordgo.MessageEmbed {
@@ -448,7 +466,11 @@ func buildPartyEmbed(p *Party, members []PartyMember) *discordgo.MessageEmbed {
 		subLines = append(subLines, "*(ยังไม่มีตัวสำรอง)*")
 	} else {
 		for idx, m := range subs {
-			subLines = append(subLines, fmt.Sprintf("**%d.** <@%s>", idx+1, m.UserID))
+			tag := ""
+			if m.UserID == p.HostID {
+				tag = " 👑 (หัวตี้)"
+			}
+			subLines = append(subLines, fmt.Sprintf("**%d.** <@%s>%s", idx+1, m.UserID, tag))
 		}
 	}
 
@@ -464,6 +486,9 @@ func buildPartyEmbed(p *Party, members []PartyMember) *discordgo.MessageEmbed {
 		title = fmt.Sprintf("⏰ นัดเล่นเกม: %s [หมดเวลารับสมัคร]", p.Game)
 		color = 0x747F8D // Gray
 		statusText = "⚪ หมดเวลารับสมัครแล้ว (คนยังไม่ครบ)"
+		if len(mains) >= p.MaxPlayers {
+			statusText = "⚪ หมดเวลารับสมัครแล้ว (สมาชิกตัวจริงครบ)"
+		}
 	} else if len(mains) >= p.MaxPlayers {
 		title = fmt.Sprintf("🎉 นัดเล่นเกม: %s [คนครบแล้ว!]", p.Game)
 		color = 0x57F287 // Green
@@ -502,12 +527,12 @@ func buildPartyEmbed(p *Party, members []PartyMember) *discordgo.MessageEmbed {
 	fields = append(fields,
 		&discordgo.MessageEmbedField{
 			Name:   fmt.Sprintf("👥 ผู้เล่นตัวจริง (%d/%d คน)", len(mains), p.MaxPlayers),
-			Value:  strings.Join(mainLines, "\n"),
+			Value:  partyRosterField(mainLines),
 			Inline: false,
 		},
 		&discordgo.MessageEmbedField{
 			Name:   fmt.Sprintf("🟡 ผู้เล่นสำรอง (%d คน)", len(subs)),
-			Value:  strings.Join(subLines, "\n"),
+			Value:  partyRosterField(subLines),
 			Inline: false,
 		},
 		&discordgo.MessageEmbedField{
@@ -526,6 +551,22 @@ func buildPartyEmbed(p *Party, members []PartyMember) *discordgo.MessageEmbed {
 			Text: fmt.Sprintf("Party ID: #%d • กดปุ่มด้านล่างเพื่อเข้าร่วมหรือสำรอง", p.ID),
 		},
 	}
+}
+
+func partyRosterField(lines []string) string {
+	var field strings.Builder
+	length := 0
+	for i, line := range lines {
+		lineLength := len(utf16.Encode([]rune(line))) + 1
+		if length+lineLength > 980 {
+			fmt.Fprintf(&field, "… และอีก %d รายการ", len(lines)-i)
+			break
+		}
+		field.WriteString(line)
+		field.WriteByte('\n')
+		length += lineLength
+	}
+	return strings.TrimSpace(field.String())
 }
 
 func buildPartyComponents(partyID int64, disabled bool) []discordgo.MessageComponent {
