@@ -50,7 +50,14 @@ def verify(candidate, temp):
     try:
         def rows(query):
             return conn.execute(query).fetchall()
-        require(rows("SELECT * FROM ticket_config") == [("g", "category", "support", 1)], "ticket settings")
+        require(
+            rows(
+                "SELECT guild, category, support_role, ticket_counter, panel_channel_id, "
+                "transcript_channel_id, log_channel_id, archive_policy, send_owner_copy "
+                "FROM ticket_config"
+            ) == [("g", "category", "support", 1, "", "archive", "", "guild", 1)],
+            "ticket settings and migrated transcript policy",
+        )
         require(rows("SELECT channel_id,status FROM tickets") == [("room", "open")], "ticket state")
         require(rows("SELECT channel FROM log_channels WHERE log_type='ticket'") == [("archive",)], "log")
         require(rows("SELECT message_id,user_id FROM utility_parties p JOIN utility_party_members m "
