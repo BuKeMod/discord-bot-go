@@ -8,7 +8,6 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 	"personal-discord-bot/internal/config"
-	"personal-discord-bot/internal/guildmodule"
 	"personal-discord-bot/internal/storage"
 )
 
@@ -21,6 +20,23 @@ type Execute func(context.Context, *discordgo.Session, *discordgo.InteractionCre
 type Command struct {
 	Definition *discordgo.ApplicationCommand
 	Execute    Execute
+}
+type Descriptor struct {
+	ID             string
+	Name           string
+	Description    string
+	Category       string
+	Keywords       []string
+	DefaultEnabled bool
+	AlwaysEnabled  bool
+}
+type SettingsProvider interface {
+	Render(context.Context, *discordgo.Session, *discordgo.InteractionCreate) error
+	Handle(context.Context, *discordgo.Session, *discordgo.InteractionCreate) error
+}
+type HealthReport struct{ State, Detail string }
+type HealthChecker interface {
+	Check(context.Context, *discordgo.Session, string) HealthReport
 }
 type Module struct {
 	GroupDisabled    func(guild string)
@@ -42,6 +58,10 @@ type Module struct {
 	GuildBanRemove   func(*discordgo.Session, *discordgo.GuildBanRemove)
 	ComponentHandler func(context.Context, *discordgo.Session, *discordgo.InteractionCreate) (bool, error)
 	ComponentPrefix  string
+	Descriptor       Descriptor
+	Settings         SettingsProvider
+	Health           HealthChecker
+	AdminComponents  bool
 }
 type Registry struct {
 	cancel          context.CancelFunc
@@ -69,16 +89,41 @@ func CurrentRegistry(ctx context.Context) *Registry {
 }
 
 func New(modules ...Module) (*Registry, error) {
-	r := &Registry{commands: map[string]Command{}, commandOwners: map[string]Module{}, modules: modules}
+	modules = append([]Module(nil), modules...)
+	r := &Registry{commands: map[string]Command{}, commandOwners: map[string]Module{}}
 	names := map[string]bool{}
-	for _, m := range modules {
+	ids := map[string]bool{}
+	for idx := range modules {
+		m := &modules[idx]
+		hasExplicitID := m.Descriptor.ID != ""
 		if m.Name == "" || names[m.Name] {
 			return nil, fmt.Errorf("empty or duplicate feature: %q", m.Name)
 		}
 		names[m.Name] = true
-		if _, ok := guildmodule.Lookup(m.Group); m.Group != "" && !ok {
-			return nil, fmt.Errorf("unknown group %q in feature %s", m.Group, m.Name)
+		if m.Descriptor.ID == "" {
+			m.Descriptor.ID = m.Name
 		}
+		if len(m.Descriptor.ID) > 80 || strings.Contains(m.Descriptor.ID, ":") {
+			return nil, fmt.Errorf("invalid feature ID %q", m.Descriptor.ID)
+		}
+		if ids[m.Descriptor.ID] {
+			return nil, fmt.Errorf("duplicate feature ID: %q", m.Descriptor.ID)
+		}
+		ids[m.Descriptor.ID] = true
+		if m.Descriptor.Name == "" {
+			m.Descriptor.Name = m.Name
+		}
+		if m.Group == "" && hasExplicitID && !m.Descriptor.AlwaysEnabled {
+			switch m.Descriptor.ID {
+			case "member_logs", "message_logs", "ticket_transcripts", "ticket_no_archive":
+				return nil, fmt.Errorf("feature ID %q is reserved", m.Descriptor.ID)
+			}
+			m.Group = m.Descriptor.ID
+		}
+		if m.Descriptor.AlwaysEnabled {
+			m.AlwaysEnabled = true
+		}
+		// Any registered feature group may be toggled dynamically.
 		if m.ComponentPrefix != "" {
 			if m.ComponentHandler == nil {
 				return nil, fmt.Errorf("missing component handler in feature %s", m.Name)
@@ -88,7 +133,7 @@ func New(modules ...Module) (*Registry, error) {
 					return nil, fmt.Errorf("overlapping component prefixes in features %s and %s", owner.Name, m.Name)
 				}
 			}
-			r.componentOwners = append(r.componentOwners, m)
+			r.componentOwners = append(r.componentOwners, *m)
 		}
 		for _, c := range m.Commands {
 			if c.Definition == nil || c.Definition.Name == "" || c.Execute == nil {
@@ -98,10 +143,32 @@ func New(modules ...Module) (*Registry, error) {
 				return nil, fmt.Errorf("duplicate command: %s", c.Definition.Name)
 			}
 			r.commands[c.Definition.Name] = c
-			r.commandOwners[c.Definition.Name] = m
+			r.commandOwners[c.Definition.Name] = *m
 		}
 	}
+	r.modules = modules
 	return r, nil
+}
+
+// Catalog returns a stable snapshot of the registered modules.
+func (r *Registry) Catalog() []Module {
+	if r == nil {
+		return nil
+	}
+	return append([]Module(nil), r.modules...)
+}
+
+// LookupFeature resolves a module by its stable descriptor ID.
+func (r *Registry) LookupFeature(id string) (Module, bool) {
+	if r == nil || id == "" {
+		return Module{}, false
+	}
+	for _, m := range r.modules {
+		if m.Descriptor.ID == id {
+			return m, true
+		}
+	}
+	return Module{}, false
 }
 func (r *Registry) Definitions() []*discordgo.ApplicationCommand {
 	defs := make([]*discordgo.ApplicationCommand, 0, len(r.commands))
@@ -227,8 +294,16 @@ func (r *Registry) GuildBanRemove(s *discordgo.Session, e *discordgo.GuildBanRem
 	}
 }
 func (r *Registry) ExecuteComponent(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) error {
+	if i == nil || i.Interaction == nil || i.Type != discordgo.InteractionMessageComponent {
+		return nil
+	}
 	ctx = context.WithValue(ctx, registryKey{}, r)
 	if owner, ok := r.componentOwner(i.MessageComponentData().CustomID); ok {
+		if owner.AdminComponents {
+			if i.GuildID == "" || i.Member == nil || i.Member.Permissions&discordgo.PermissionAdministrator == 0 {
+				return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseChannelMessageWithSource, Data: &discordgo.InteractionResponseData{Content: "เฉพาะผู้ดูแลเซิร์ฟเวอร์ (Administrator) เท่านั้น", Flags: discordgo.MessageFlagsEphemeral}})
+			}
+		}
 		_, err := owner.ComponentHandler(ctx, s, i)
 		return err
 	}
@@ -255,9 +330,13 @@ func Options(i *discordgo.InteractionCreate) map[string]string {
 	return result
 }
 func Action(values ...string) *discordgo.ApplicationCommandOption {
-	o := &discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionString, Name: "action", Description: "Action", Required: true}
+	o := &discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionString, Name: "action", Description: "เลือกสิ่งที่ต้องการทำ", Required: true}
 	for _, v := range values {
-		o.Choices = append(o.Choices, &discordgo.ApplicationCommandOptionChoice{Name: v, Value: v})
+		label := map[string]string{"set": "ตั้งค่า", "disable": "ปิดการใช้งาน", "show": "ดูการตั้งค่า", "add": "เพิ่ม", "list": "ดูรายการ", "remove": "นำออก", "allow": "อนุญาต", "deny": "ยกเลิกการอนุญาต", "panel": "วางปุ่มรับเรื่อง", "close": "ปิดคำขอ", "delete_archived": "ลบห้องที่เก็บประวัติแล้ว"}[v]
+		if label == "" {
+			label = v
+		}
+		o.Choices = append(o.Choices, &discordgo.ApplicationCommandOptionChoice{Name: label, Value: v})
 	}
 	return o
 }

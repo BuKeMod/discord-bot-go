@@ -37,6 +37,24 @@ var migrations = []string{
    DELETE FROM ticket_delete_intents WHERE channel_id=NEW.channel_id;
    DELETE FROM ticket_openings WHERE guild=NEW.guild AND owner_id=NEW.owner_id AND ticket_num=NEW.ticket_num;
  END;`,
+	`ALTER TABLE ticket_config ADD COLUMN panel_channel_id TEXT NOT NULL DEFAULT '';
+ ALTER TABLE ticket_config ADD COLUMN transcript_channel_id TEXT NOT NULL DEFAULT '';
+ ALTER TABLE ticket_config ADD COLUMN log_channel_id TEXT NOT NULL DEFAULT '';
+ ALTER TABLE ticket_config ADD COLUMN archive_policy TEXT NOT NULL DEFAULT '';
+ ALTER TABLE ticket_config ADD COLUMN send_owner_copy INTEGER NOT NULL DEFAULT 0;`,
+	`INSERT OR IGNORE INTO ticket_config(guild,archive_policy)
+	 SELECT guild,'no_archive' FROM guild_modules WHERE module='ticket_no_archive' AND enabled=1;
+	INSERT OR IGNORE INTO ticket_config(guild,category,support_role,ticket_counter)
+ SELECT guild,'','',0 FROM log_channels WHERE log_type='ticket';
+ UPDATE ticket_config SET transcript_channel_id=COALESCE((SELECT channel FROM log_channels WHERE guild=ticket_config.guild AND log_type='ticket'),''),
+ archive_policy=CASE WHEN EXISTS(SELECT 1 FROM guild_modules WHERE guild=ticket_config.guild AND module='ticket_no_archive' AND enabled=1) THEN 'no_archive'
+ WHEN EXISTS(SELECT 1 FROM log_channels WHERE guild=ticket_config.guild AND log_type='ticket') THEN 'guild'
+ WHEN EXISTS(SELECT 1 FROM guild_modules WHERE guild=ticket_config.guild AND module='tickets' AND enabled=1) THEN 'legacy_dm' ELSE archive_policy END,
+ send_owner_copy=1
+ WHERE EXISTS(SELECT 1 FROM guild_modules WHERE guild=ticket_config.guild AND module='tickets' AND enabled=1)
+	 OR EXISTS(SELECT 1 FROM log_channels WHERE guild=ticket_config.guild AND log_type='ticket');
+	UPDATE ticket_config SET archive_policy='no_archive' WHERE guild IN (SELECT guild FROM guild_modules WHERE module='ticket_no_archive' AND enabled=1);`,
+	`UPDATE ticket_config SET archive_policy='archive' WHERE archive_policy='';`,
 }
 
 func migrate(db *sql.DB) error {

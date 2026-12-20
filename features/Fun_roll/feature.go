@@ -80,7 +80,7 @@ func run(ctx context.Context, _ *discordgo.Session, i *discordgo.InteractionCrea
 
 	if hasMin || hasMax {
 		if u.Option(i, "dice") != nil {
-			return "กรุณาเลือกระหว่างใส่ช่อง `dice` หรือระบุช่วง `min`/`max` อย่างใดอย่างหนึ่งครับ", nil
+			return u.InvalidInput(ctx, "กรุณาเลือกระหว่างใส่ช่อง `dice` หรือระบุช่วง `min`/`max` อย่างใดอย่างหนึ่งครับ", "/roll min: 1 max: 100")
 		}
 
 		low := int64(1)
@@ -100,7 +100,7 @@ func run(ctx context.Context, _ *discordgo.Session, i *discordgo.InteractionCrea
 		}
 
 		if low > high || low < -1e9 || high > 1e9 {
-			return "ช่วงตัวเลขไม่ถูกต้อง (เลขต่ำสุดต้องไม่มากกว่าเลขสูงสุด)", nil
+			return u.InvalidInput(ctx, "ช่วงตัวเลขไม่ถูกต้อง (เลขต่ำสุดต้องไม่มากกว่าเลขสูงสุด)", "/roll min: 1 max: 100")
 		}
 
 		n, err := u.Random(high - low + 1)
@@ -181,7 +181,7 @@ func run(ctx context.Context, _ *discordgo.Session, i *discordgo.InteractionCrea
 
 	count, sides, err := ParseDice(diceInput)
 	if err != nil {
-		return err.Error(), nil
+		return u.InvalidInput(ctx, err.Error(), "/roll dice: 2d6")
 	}
 
 	values := []int64{}

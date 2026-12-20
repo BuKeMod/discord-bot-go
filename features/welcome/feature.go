@@ -14,10 +14,10 @@ type handler struct{ feature.Dependencies }
 func New(d feature.Dependencies) feature.Module {
 	h := &handler{d}
 	admin := int64(discordgo.PermissionAdministrator)
-	m := feature.Module{Name: "welcome", Group: "welcome", Commands: []feature.Command{{Definition: &discordgo.ApplicationCommand{Name: "welcome", Description: "Administrator: configure welcome messages", DefaultMemberPermissions: &admin, Options: []*discordgo.ApplicationCommandOption{
+	m := feature.Module{Name: "welcome", Group: "welcome", Descriptor: feature.Descriptor{ID: "welcome", Name: "ต้อนรับสมาชิก", Description: "เลือกห้องส่งข้อความเมื่อมีคนเข้าร่วม", Category: "Community", Keywords: []string{"welcome", "greeting", "member"}}, Settings: h, Health: h, Commands: []feature.Command{{Definition: &discordgo.ApplicationCommand{Name: "welcome", Description: "จัดการข้อความต้อนรับสมาชิกใหม่", DefaultMemberPermissions: &admin, Options: []*discordgo.ApplicationCommandOption{
 		feature.Action("set", "disable", "show"),
-		{Type: discordgo.ApplicationCommandOptionChannel, Name: "channel", Description: "Welcome text channel", ChannelTypes: []discordgo.ChannelType{discordgo.ChannelTypeGuildText}},
-		{Type: discordgo.ApplicationCommandOptionString, Name: "message", Description: "Template: {user}, {server}; max 1500 characters", MaxLength: 1500},
+		{Type: discordgo.ApplicationCommandOptionChannel, Name: "channel", Description: "ห้องที่ต้องการต้อนรับสมาชิก", ChannelTypes: []discordgo.ChannelType{discordgo.ChannelTypeGuildText}},
+		{Type: discordgo.ApplicationCommandOptionString, Name: "message", Description: "ใช้ {user} แทนสมาชิก และ {server} แทนชื่อเซิร์ฟเวอร์ สูงสุด 1,500 ตัวอักษร", MaxLength: 1500},
 	}}, Execute: func(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) (string, error) {
 		return h.configure(ctx, s, i.GuildID, feature.Options(i))
 	}}}}
@@ -35,22 +35,26 @@ func (h *handler) configure(ctx context.Context, s *discordgo.Session, guild str
 	switch o["action"] {
 	case "show":
 		w, err := h.Store.Welcome(ctx, guild)
-		return fmt.Sprintf("Members intent enabled: %t\nChannel: %s\nTemplate: %s", h.Config.WelcomeEnabled || h.Config.MemberLogsEnabled, w.Channel, w.Message), err
+		state := "ยังไม่ได้เปิดรับข้อมูลสมาชิก"
+		if h.Config.WelcomeEnabled || h.Config.MemberLogsEnabled {
+			state = "เปิดรับข้อมูลสมาชิกแล้ว"
+		}
+		return fmt.Sprintf("%s\nห้อง · %s\nข้อความ · %s", state, featureutil.ChannelLabel(w.Channel), w.Message), err
 	case "disable":
-		return "ปิด welcome แล้ว", h.Store.SetWelcome(ctx, guild, storage.Welcome{})
+		return "ปิดการต้อนรับแล้ว", h.Store.SetWelcome(ctx, guild, storage.Welcome{})
 	case "set":
 		if !h.Config.WelcomeEnabled && !h.Config.MemberLogsEnabled {
 			return "ให้เจ้าของบอทเปิด Server Members Intent แล้วเริ่มบอทใหม่", nil
 		}
 		if o["channel"] == "" {
-			return "โปรดระบุ channel", nil
+			return "กรุณาเลือกห้องต้อนรับ", nil
 		}
 		c, err := s.Channel(o["channel"], discordgo.WithContext(ctx))
 		if err != nil {
 			return "", err
 		}
 		if c.GuildID != guild || c.Type != discordgo.ChannelTypeGuildText {
-			return "เลือก text channel ในเซิร์ฟเวอร์นี้", nil
+			return "เลือกห้องข้อความ ในเซิร์ฟเวอร์นี้", nil
 		}
 		needed := int64(discordgo.PermissionViewChannel | discordgo.PermissionSendMessages)
 		ok, err := featureutil.BotHasChannelPermissions(ctx, s, guild, h.BotID, c, needed)
@@ -64,7 +68,7 @@ func (h *handler) configure(ctx context.Context, s *discordgo.Session, guild str
 		if message == "" {
 			message = "ยินดีต้อนรับ {user} เข้าสู่ {server}!"
 		}
-		return "บันทึก welcome แล้ว", h.Store.SetWelcome(ctx, guild, storage.Welcome{Channel: c.ID, Message: message})
+		return "บันทึกการต้อนรับแล้ว", h.Store.SetWelcome(ctx, guild, storage.Welcome{Channel: c.ID, Message: message})
 	}
-	return "Action ไม่ถูกต้อง", nil
+	return "กรุณาเลือกการทำงานอีกครั้ง", nil
 }

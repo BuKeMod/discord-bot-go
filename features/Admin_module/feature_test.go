@@ -2,6 +2,7 @@ package admin_module
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -45,7 +46,7 @@ func TestAdminModule(t *testing.T) {
 	defer store.Close()
 
 	ctx := context.Background()
-	embed, components, err := buildControlPanel(ctx, store, "guild_test", "Test Server")
+	embed, components, err := buildControlPanel(ctx, store, "guild_test", "Test Server", panelFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,4 +54,59 @@ func TestAdminModule(t *testing.T) {
 	if embed == nil || len(components) != 2 {
 		t.Fatalf("expected embed and 2 component rows, got %v and %d rows", embed, len(components))
 	}
+}
+
+func TestDynamicFeaturesAppearInModuleOptions(t *testing.T) {
+	r, err := feature.New(feature.Module{Name: "Plugin", Descriptor: feature.Descriptor{ID: "plugin.example", Name: "Example plugin", Description: "Plugin description", Category: "Tools"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := moduleOptions(r)
+	for _, item := range items {
+		if item.Key == "plugin.example" {
+			if item.Name != "Example plugin" {
+				t.Fatalf("name=%q", item.Name)
+			}
+			return
+		}
+	}
+	t.Fatal("dynamic descriptor missing from module options")
+}
+
+func TestModulePanelCanReachLastDynamicToggle(t *testing.T) {
+	mods := make([]feature.Module, 26)
+	defaults := map[string]bool{}
+	for n := range mods {
+		id := fmt.Sprintf("plugin.%02d", n)
+		mods[n] = feature.Module{Name: id, Descriptor: feature.Descriptor{ID: id, Name: id, DefaultEnabled: true}}
+		defaults[id] = true
+	}
+	r, err := feature.New(mods...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := storage.Open(filepath.Join(t.TempDir(), "pages.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.RegisterModules(defaults)
+	_, components, err := buildControlPanel(context.Background(), s, "guild-page", "Page", panelFilter{Registry: r, Page: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range components {
+		if ar, ok := row.(discordgo.ActionsRow); ok {
+			for _, c := range ar.Components {
+				if menu, ok := c.(discordgo.SelectMenu); ok {
+					for _, opt := range menu.Options {
+						if opt.Value == "plugin.25" {
+							return
+						}
+					}
+				}
+			}
+		}
+	}
+	t.Fatal("last dynamic module is unreachable from page two")
 }

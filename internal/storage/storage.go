@@ -20,6 +20,7 @@ type Store struct {
 	configuredDefaults map[string]bool
 	configured         bool
 	legacyMulti        bool
+	registeredDefaults map[string]bool
 }
 type Welcome struct{ Channel, Message string }
 
@@ -62,6 +63,34 @@ func (s *Store) Close() error { return s.db.Close() }
 // ConfigureGuilds installs process-wide guild and group access rules. Call once before serving.
 func (s *Store) ConfigureGuilds(allowed []string, denied map[string][]string, defaults map[string]bool) {
 	s.configureGuilds(allowed, denied, defaults, false)
+}
+
+// RegisterModules adds per-store toggle groups and their initial states.
+func (s *Store) RegisterModules(defaults map[string]bool) {
+	if s == nil {
+		return
+	}
+	if s.registeredDefaults == nil {
+		s.registeredDefaults = make(map[string]bool)
+	}
+	for key, enabled := range defaults {
+		if key != "" {
+			s.registeredDefaults[key] = enabled
+		}
+	}
+}
+
+func (s *Store) ModuleGroups() map[string]bool {
+	out := make(map[string]bool)
+	for _, g := range guildmodule.Groups() {
+		out[g.Key] = g.DefaultEnabled
+	}
+	if s != nil {
+		for k, v := range s.registeredDefaults {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // ConfigureMultiGuilds restricts legacy settings to guilds with existing data.
@@ -123,8 +152,19 @@ func (s *Store) GroupAllowed(guild, group string) bool {
 }
 
 func (s *Store) insertConfiguredDefaults(ctx context.Context, guild string) error {
-	defaults := s.configuredDefaults
-	if _, ok := s.seeded.Load(guild); ok || len(defaults) == 0 {
+	if _, ok := s.seeded.Load(guild); ok {
+		return nil
+	}
+	defaults := make(map[string]bool, len(s.configuredDefaults)+len(s.registeredDefaults))
+	for k, v := range s.configuredDefaults {
+		defaults[k] = v
+	}
+	for k, v := range s.registeredDefaults {
+		if _, exists := defaults[k]; !exists {
+			defaults[k] = v
+		}
+	}
+	if len(defaults) == 0 {
 		return nil
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -188,12 +228,6 @@ func (s *Store) Allowed(ctx context.Context, guild, role string) (bool, error) {
 	return count > 0, err
 }
 
-// TicketLogTarget is shared by the setup panel and transcript delivery.
-// An empty result means delivery to the ticket owner's DM.
-func TicketLogTarget(logs map[string]string) string {
-	return logs["ticket"]
-}
-
 func (s *Store) LogChannel(ctx context.Context, guild, logType string) (string, error) {
 	var ch string
 	err := s.db.QueryRowContext(ctx, "SELECT channel FROM log_channels WHERE guild=? AND log_type=?", guild, logType).Scan(&ch)
@@ -231,7 +265,7 @@ func (s *Store) setLogChannels(ctx context.Context, guild, channel string, kinds
 
 func (s *Store) DeleteLogChannel(ctx context.Context, guild, logType string) error {
 	if logType == "all" {
-		_, err := s.db.ExecContext(ctx, "DELETE FROM log_channels WHERE guild=?", guild)
+		_, err := s.db.ExecContext(ctx, "DELETE FROM log_channels WHERE guild=? AND log_type IN ('all','mod','member','message','voice')", guild)
 		return err
 	}
 	_, err := s.db.ExecContext(ctx, "DELETE FROM log_channels WHERE guild=? AND log_type=?", guild, logType)
@@ -298,36 +332,74 @@ func (s *Store) RemoveWarn(ctx context.Context, guild, id string) (bool, error) 
 }
 
 type TicketConfig struct {
-	Category      string
-	SupportRole   string
-	TicketCounter int
+	Category            string
+	SupportRole         string
+	CategoryID          string
+	SupportRoleID       string
+	PanelChannelID      string
+	TranscriptChannelID string
+	LogChannelID        string
+	ArchivePolicy       string
+	SendOwnerCopy       bool
+	TicketCounter       int
 }
 
 func (s *Store) GetTicketConfig(ctx context.Context, guild string) (TicketConfig, error) {
 	var cfg TicketConfig
-	err := s.db.QueryRowContext(ctx, "SELECT category, support_role, ticket_counter FROM ticket_config WHERE guild=?", guild).Scan(&cfg.Category, &cfg.SupportRole, &cfg.TicketCounter)
+	err := s.db.QueryRowContext(ctx, "SELECT category, support_role, ticket_counter, panel_channel_id, transcript_channel_id, log_channel_id, archive_policy, send_owner_copy FROM ticket_config WHERE guild=?", guild).Scan(&cfg.Category, &cfg.SupportRole, &cfg.TicketCounter, &cfg.PanelChannelID, &cfg.TranscriptChannelID, &cfg.LogChannelID, &cfg.ArchivePolicy, &cfg.SendOwnerCopy)
 	if err == sql.ErrNoRows {
-		return TicketConfig{}, nil
+		return TicketConfig{ArchivePolicy: "archive"}, nil
 	}
+	if cfg.ArchivePolicy == "" {
+		cfg.ArchivePolicy = "archive"
+	}
+	cfg.CategoryID, cfg.SupportRoleID = cfg.Category, cfg.SupportRole
 	return cfg, err
 }
 
+// SaveTicketConfig persists ticket setup and delivery policy without changing the counter.
+func (s *Store) SaveTicketConfig(ctx context.Context, guild string, cfg TicketConfig) error {
+	category, support := cfg.CategoryID, cfg.SupportRoleID
+	if cfg.ArchivePolicy == "" {
+		cfg.ArchivePolicy = "archive"
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO ticket_config(guild,category,support_role,ticket_counter,panel_channel_id,transcript_channel_id,log_channel_id,archive_policy,send_owner_copy)
+VALUES(?,?,?, ?,?,?,?,?,?) ON CONFLICT(guild) DO UPDATE SET category=excluded.category,support_role=excluded.support_role,
+ panel_channel_id=excluded.panel_channel_id,transcript_channel_id=excluded.transcript_channel_id,log_channel_id=excluded.log_channel_id,
+ archive_policy=excluded.archive_policy,send_owner_copy=excluded.send_owner_copy`, guild, category, support, cfg.TicketCounter, cfg.PanelChannelID, cfg.TranscriptChannelID, cfg.LogChannelID, cfg.ArchivePolicy, cfg.SendOwnerCopy)
+	return err
+}
+
+// UpdateTicketConfigField changes one whitelisted setting without overwriting concurrent policy edits.
+func (s *Store) UpdateTicketConfigField(ctx context.Context, guild, field string, value any) error {
+	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO ticket_config(guild,category,support_role,ticket_counter,archive_policy) VALUES(?, '', '', 0, 'archive')`, guild); err != nil {
+		return err
+	}
+	columns := map[string]string{"category": "category", "support_role": "support_role", "panel_channel_id": "panel_channel_id", "transcript_channel_id": "transcript_channel_id", "log_channel_id": "log_channel_id", "send_owner_copy": "send_owner_copy"}
+	column, ok := columns[field]
+	if !ok {
+		return errors.New("ticket config field is not writable")
+	}
+	_, err := s.db.ExecContext(ctx, "UPDATE ticket_config SET "+column+"=? WHERE guild=?", value, guild)
+	return err
+}
+
 func (s *Store) SetTicketConfig(ctx context.Context, guild, category, supportRole string) error {
-	_, err := s.db.ExecContext(ctx, `
-INSERT INTO ticket_config(guild, category, support_role, ticket_counter)
-VALUES(?,?,?, 0)
-ON CONFLICT(guild) DO UPDATE SET category=excluded.category, support_role=excluded.support_role;`, guild, category, supportRole)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO ticket_config(guild,category,support_role,ticket_counter,archive_policy) VALUES(?,?,?,0,'archive')
+ON CONFLICT(guild) DO UPDATE SET category=excluded.category,support_role=excluded.support_role`, guild, category, supportRole)
 	return err
 }
 
 // UpdateTicketPanelConfig applies only options supplied when posting a panel.
-func (s *Store) UpdateTicketPanelConfig(ctx context.Context, guild, category, supportRole string) error {
-	_, err := s.db.ExecContext(ctx, `
-INSERT INTO ticket_config(guild, category, support_role, ticket_counter)
-VALUES(?,?,?,0)
-ON CONFLICT(guild) DO UPDATE SET
- category=COALESCE(NULLIF(excluded.category,''),ticket_config.category),
- support_role=COALESCE(NULLIF(excluded.support_role,''),ticket_config.support_role);`, guild, category, supportRole)
+func (s *Store) UpdateTicketPanelConfig(ctx context.Context, guild, category, supportRole string, panelChannel ...string) error {
+	panel := ""
+	if len(panelChannel) > 0 {
+		panel = panelChannel[0]
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO ticket_config(guild,category,support_role,ticket_counter,panel_channel_id,archive_policy) VALUES(?,?,?,0,?,'archive')
+ON CONFLICT(guild) DO UPDATE SET category=COALESCE(NULLIF(excluded.category,''),ticket_config.category),
+ support_role=COALESCE(NULLIF(excluded.support_role,''),ticket_config.support_role),
+ panel_channel_id=COALESCE(NULLIF(excluded.panel_channel_id,''),ticket_config.panel_channel_id)`, guild, category, supportRole, panel)
 	return err
 }
 
@@ -338,7 +410,7 @@ func (s *Store) NextTicketNumber(ctx context.Context, guild string) (int, error)
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO ticket_config(guild, category, support_role, ticket_counter) VALUES(?, '', '', 0)", guild); err != nil {
+	if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO ticket_config(guild, category, support_role, ticket_counter, archive_policy) VALUES(?, '', '', 0, 'archive')", guild); err != nil {
 		return 0, err
 	}
 	var count int
@@ -442,10 +514,25 @@ func (s *Store) SetTicketPolicy(ctx context.Context, guild string, archive bool)
 	if !s.GroupAllowed(guild, "ticket_transcripts") || (!archive && !s.GroupAllowed(guild, "ticket_no_archive")) {
 		return errors.New("ticket policy restricted by owner")
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO guild_modules(guild,module,enabled)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	policy := "no_archive"
+	if archive {
+		policy = "archive"
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO guild_modules(guild,module,enabled)
 	VALUES (?, 'ticket_transcripts', ?), (?, 'ticket_no_archive', ?)
-	ON CONFLICT(guild,module) DO UPDATE SET enabled=excluded.enabled`, guild, archive, guild, !archive)
-	return err
+	ON CONFLICT(guild,module) DO UPDATE SET enabled=excluded.enabled`, guild, archive, guild, !archive); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO ticket_config(guild,category,support_role,ticket_counter,archive_policy)
+	VALUES(?, '', '', 0, ?) ON CONFLICT(guild) DO UPDATE SET archive_policy=excluded.archive_policy`, guild, policy); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // SetModuleEnabled updates the toggle status of a module for a guild.
@@ -521,11 +608,11 @@ func (s *Store) SetGuildModulesEnabled(ctx context.Context, guild string, enable
 		return err
 	}
 	defer stmt.Close()
-	for _, group := range guildmodule.Groups() {
-		if !s.GroupAllowed(guild, group.Key) {
+	for group := range s.ModuleGroups() {
+		if !s.GroupAllowed(guild, group) {
 			continue
 		}
-		if _, err = stmt.ExecContext(ctx, guild, group.Key, value); err != nil {
+		if _, err = stmt.ExecContext(ctx, guild, group, value); err != nil {
 			return err
 		}
 	}
@@ -535,8 +622,8 @@ func (s *Store) SetGuildModulesEnabled(ctx context.Context, guild string, enable
 // GetGuildModules returns the enabled/disabled status of all toggleable modules for a guild.
 func (s *Store) GetGuildModules(ctx context.Context, guild string) (map[string]bool, error) {
 	res := make(map[string]bool)
-	for _, group := range guildmodule.Groups() {
-		res[group.Key] = group.DefaultEnabled
+	for key, enabled := range s.ModuleGroups() {
+		res[key] = enabled
 	}
 	if s == nil || s.db == nil || guild == "" {
 		return res, errors.New("storage unavailable or guild is required")

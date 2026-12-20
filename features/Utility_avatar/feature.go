@@ -46,7 +46,7 @@ func run(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCrea
 			URL: avatarURL,
 		},
 		Footer: &discordgo.MessageEmbedFooter{
-			Text: fmt.Sprintf("User ID: %s", user.ID),
+			Text: fmt.Sprintf("รหัสสมาชิก %s", user.ID),
 		},
 	}
 	feature.SetEmbed(ctx, embed)

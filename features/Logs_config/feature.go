@@ -16,33 +16,32 @@ func New(d feature.Dependencies) feature.Module {
 	admin := int64(discordgo.PermissionAdministrator)
 
 	return feature.Module{
-		Name: "Logs_config", Group: "logs",
+		Name: "Logs_config", Group: "logs", Descriptor: feature.Descriptor{ID: "logs", Name: "บันทึกเหตุการณ์", Description: "เลือกห้องรับประวัติกิจกรรมในเซิร์ฟเวอร์", Category: "Administration", Keywords: []string{"logs", "audit", "voice", "member", "message"}}, Settings: h, Health: h,
 		Commands: []feature.Command{
 			{
 				Definition: &discordgo.ApplicationCommand{
 					Name:                     "logconfig",
-					Description:              "Administrator: ตั้งค่าช่องสำหรับส่งบันทึก Logs (Voice, Message, Member)",
+					Description:              "ตั้งค่าห้องบันทึกเหตุการณ์ในเซิร์ฟเวอร์",
 					DefaultMemberPermissions: &admin,
 					Options: []*discordgo.ApplicationCommandOption{
 						feature.Action("set", "disable", "show"),
 						{
 							Type:        discordgo.ApplicationCommandOptionString,
 							Name:        "type",
-							Description: "ประเภท Log ที่ต้องการตั้งค่า",
+							Description: "ประเภทเหตุการณ์ที่ต้องการบันทึก",
 							Required:    false,
 							Choices: []*discordgo.ApplicationCommandOptionChoice{
-								{Name: "all (ตั้งค่าบันทึกทั่วไปแยกจาก Ticket)", Value: "all"},
-								{Name: "mod (บันทึก ban/kick/timeout/warn)", Value: "mod"},
-								{Name: "ticket (บันทึกประวัติ ticket)", Value: "ticket"},
-								{Name: "voice (เข้า/ออก/ย้ายห้องเสียง)", Value: "voice"},
-								{Name: "message (ลบ/แก้ไขข้อความ)", Value: "message"},
-								{Name: "member (สมาชิก เข้า/ออก/อัปเดต)", Value: "member"},
+								{Name: "ทุกประเภท ยกเว้นระบบรับเรื่อง", Value: "all"},
+								{Name: "การดูแลสมาชิก", Value: "mod"},
+								{Name: "เข้า ออก หรือย้ายห้องเสียง", Value: "voice"},
+								{Name: "การลบและแก้ไขข้อความ", Value: "message"},
+								{Name: "สมาชิกเข้า ออก หรือเปลี่ยนข้อมูล", Value: "member"},
 							},
 						},
 						{
 							Type:         discordgo.ApplicationCommandOptionChannel,
 							Name:         "channel",
-							Description:  "ห้องข้อความสำหรับส่ง Log",
+							Description:  "ห้องสำหรับส่งบันทึก",
 							Required:     false,
 							ChannelTypes: []discordgo.ChannelType{discordgo.ChannelTypeGuildText},
 						},
@@ -59,6 +58,9 @@ func New(d feature.Dependencies) feature.Module {
 func (h *handler) configure(ctx context.Context, s *discordgo.Session, guild string, i *discordgo.InteractionCreate) (string, error) {
 	action := featureutil.String(i, "action", "show")
 	logType := featureutil.String(i, "type", "all")
+	if logType == "ticket" {
+		return "ตั้งค่าประวัติคำขอได้ที่ `/settings`", nil
+	}
 
 	switch action {
 	case "show":
@@ -74,8 +76,8 @@ func (h *handler) configure(ctx context.Context, s *discordgo.Session, guild str
 			return "`ไม่ได้ตั้งค่า (ปิดใช้งาน)`"
 		}
 
-		return fmt.Sprintf("📋 **การตั้งค่าช่องบันทึก Log ปัจจุบัน**:\n• 🛡️ **Mod Log**: %s\n• 🎫 **Ticket Log**: %s\n• 🔊 **Voice Log**: %s\n• 💬 **Message Log**: %s\n• 👤 **Member Log**: %s",
-			formatCh("mod"), formatCh("ticket"), formatCh("voice"), formatCh("message"), formatCh("member")), nil
+		return fmt.Sprintf("📋 **การตั้งค่าช่องบันทึก Log ปัจจุบัน**:\n• 🛡️ **ดูแลสมาชิก**: %s\n• 🔊 **ห้องเสียง**: %s\n• 💬 **ข้อความ**: %s\n• 👤 **สมาชิก**: %s",
+			formatCh("mod"), formatCh("voice"), formatCh("message"), formatCh("member")), nil
 
 	case "disable":
 		if err := h.Store.DeleteLogChannel(ctx, guild, logType); err != nil {
@@ -96,7 +98,7 @@ func (h *handler) configure(ctx context.Context, s *discordgo.Session, guild str
 			return "", err
 		}
 		if ch.GuildID != guild || ch.Type != discordgo.ChannelTypeGuildText {
-			return "โปรดเลือก text channel ภายในเซิร์ฟเวอร์นี้", nil
+			return "โปรดเลือก ห้องข้อความ ภายในเซิร์ฟเวอร์นี้", nil
 		}
 
 		needed := int64(discordgo.PermissionViewChannel | discordgo.PermissionSendMessages | discordgo.PermissionEmbedLinks)

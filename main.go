@@ -19,6 +19,7 @@ import (
 	"personal-discord-bot/internal/commands"
 	"personal-discord-bot/internal/config"
 	"personal-discord-bot/internal/feature"
+	"personal-discord-bot/internal/guildmodule"
 	"personal-discord-bot/internal/storage"
 )
 
@@ -97,12 +98,12 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	if *wizard {
 		c, save, err = setup(ctx, read)
 	} else if *envFile == "" {
-		c, err = config.Load()
+		c, err = config.LoadWithGroups(configuredFeatureGroups())
 		if errors.Is(err, config.ErrCredentials) && canSetup && *syncCommands {
 			c, save, err = setup(ctx, read)
 		}
 	} else {
-		c, err = config.LoadFile(*envFile)
+		c, err = config.LoadFileWithGroups(*envFile, configuredFeatureGroups())
 	}
 	for _, name := range c.Warnings {
 		slog.Warn("ไม่รู้จักชื่อ ENV ตรวจการสะกด", "name", name)
@@ -263,6 +264,16 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	if err != nil {
 		return err
 	}
+	moduleDefaults := make(map[string]bool)
+	for _, module := range registry.Catalog() {
+		if module.Group != "" && !module.AlwaysEnabled {
+			if _, builtIn := guildmodule.Lookup(module.Group); builtIn {
+				continue
+			}
+			moduleDefaults[module.Group] = module.Descriptor.DefaultEnabled
+		}
+	}
+	store.RegisterModules(moduleDefaults)
 	if err = registry.Start(context.Background(), s); err != nil {
 		return err
 	}
@@ -387,6 +398,24 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	return s.Close()
 }
 
+func configuredFeatureGroups() []string {
+	r, err := features.New(feature.Dependencies{})
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, m := range r.Catalog() {
+		if m.Group != "" && !m.AlwaysEnabled {
+			seen[m.Group] = true
+		}
+	}
+	groups := make([]string, 0, len(seen))
+	for key := range seen {
+		groups = append(groups, key)
+	}
+	return groups
+}
+
 func notifyReady() error {
 	socket := os.Getenv("NOTIFY_SOCKET")
 	if socket == "" {
@@ -430,7 +459,7 @@ func configureGuilds(store *storage.Store, c config.Config) {
 		"roles":              false, // v1.0.0 also required explicit guild opt-in.
 		"member_logs":        c.MemberLogsEnabled,
 		"message_logs":       c.MessageLogsEnabled,
-		"ticket_transcripts": c.TicketTranscriptsEnabled || c.MessageLogsEnabled,
+		"ticket_transcripts": c.HasMessageContent(),
 	})
 }
 

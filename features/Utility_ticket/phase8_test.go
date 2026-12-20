@@ -38,6 +38,10 @@ func (d *phase8Transport) RoundTrip(r *http.Request) (*http.Response, error) {
 		body = `[{"id":"message-1","content":"hello"}]`
 	case strings.HasSuffix(r.URL.Path, "/channels/new-ticket"):
 		body = `{"id":"new-ticket","guild_id":"g"}`
+	case strings.HasSuffix(r.URL.Path, "/channels/legacy-category"):
+		body = `{"id":"legacy-category","type":4,"guild_id":"g"}`
+	case strings.HasSuffix(r.URL.Path, "/channels/panel-room"):
+		body = `{"id":"panel-room","guild_id":"g","type":0}`
 	case strings.HasSuffix(r.URL.Path, "/channels/log"):
 		body = `{"id":"log","guild_id":"g","permission_overwrites":[{"id":"g","type":0,"deny":"1024"}]}`
 	case strings.HasSuffix(r.URL.Path, "/members/bot"):
@@ -45,7 +49,7 @@ func (d *phase8Transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	case strings.HasSuffix(r.URL.Path, "/members/owner"):
 		body = `{"user":{"id":"owner"},"roles":[]}`
 	case strings.HasSuffix(r.URL.Path, "/roles"):
-		body = `[{"id":"g","permissions":"8"}]`
+		body = `[{"id":"g","permissions":"8"},{"id":"legacy-role"}]`
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/messages"):
 		if strings.HasSuffix(r.URL.Path, "/channels/log/messages") {
 			data, err := io.ReadAll(r.Body)
@@ -64,7 +68,7 @@ func (d *phase8Transport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // Regresses the v1.0.0 database upgrade through the real panel, create, and close
 // interactions. Reposting a panel must preserve existing configuration and ticket
-// history; the new ticket is only deleted after its transcript has been delivered.
+// history; closing archives the conversation without deleting the channel.
 func TestPhase8LegacyTicketPanelOpenClosePreservesPersistedState(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "legacy.db")
 	schema, err := os.ReadFile("testdata/v1.0.0.sql")
@@ -102,7 +106,7 @@ INSERT INTO log_channels VALUES ('g','ticket','log');`)
 	if _, err := h.executeCommand(ctx, s, panel); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := store.GetTicketConfig(ctx, "g"); err != nil || got != (storage.TicketConfig{Category: "legacy-category", SupportRole: "legacy-role", TicketCounter: 7}) {
+	if got, err := store.GetTicketConfig(ctx, "g"); err != nil || got != (storage.TicketConfig{Category: "legacy-category", SupportRole: "legacy-role", CategoryID: "legacy-category", SupportRoleID: "legacy-role", PanelChannelID: "panel-room", TranscriptChannelID: "log", ArchivePolicy: "guild", SendOwnerCopy: true, TicketCounter: 7}) {
 		t.Fatalf("panel reset config: %+v, %v", got, err)
 	}
 	if room, err := store.GetActiveTicket(ctx, "g", "old-owner"); err != nil || room != "old-ticket" {
@@ -116,8 +120,20 @@ INSERT INTO log_channels VALUES ('g','ticket','log');`)
 	if room, err := store.GetActiveTicket(ctx, "g", "owner"); err != nil || room != "new-ticket" {
 		t.Fatalf("ticket did not open: %q, %v", room, err)
 	}
-	if got, err := store.GetTicketConfig(ctx, "g"); err != nil || got != (storage.TicketConfig{Category: "legacy-category", SupportRole: "legacy-role", TicketCounter: 8}) {
+	if got, err := store.GetTicketConfig(ctx, "g"); err != nil || got != (storage.TicketConfig{Category: "legacy-category", SupportRole: "legacy-role", CategoryID: "legacy-category", SupportRoleID: "legacy-role", PanelChannelID: "panel-room", TranscriptChannelID: "log", ArchivePolicy: "guild", SendOwnerCopy: true, TicketCounter: 8}) {
 		t.Fatalf("open reset legacy config/counter: %+v, %v", got, err)
+	}
+	if _, err := h.handleComponent(ctx, s, click("review", "new-ticket", "owner", "ticket_close")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.handleComponent(ctx, s, click("cancel", "new-ticket", "owner", "ticket_close_cancel")); err != nil {
+		t.Fatal(err)
+	}
+	if room, err := store.GetActiveTicket(ctx, "g", "owner"); err != nil || room != "new-ticket" || d.archived.Load() || d.deletes.Load() != 0 {
+		t.Fatal("cancel changed ticket", room, err)
+	}
+	if _, err := h.handleComponent(ctx, s, click("again", "new-ticket", "owner", "ticket_close")); err != nil {
+		t.Fatal(err)
 	}
 	h.handleComponent(ctx, s, click("close", "new-ticket", "owner", "ticket_close_confirm"))
 	h.workers.Wait()
@@ -144,7 +160,7 @@ INSERT INTO log_channels VALUES ('g','ticket','log');`)
 	if got, err := reopened.GetTicket(ctx, "old-ticket"); err != nil || got == nil || got.Status != "open" {
 		t.Fatalf("legacy ticket changed: %+v, %v", got, err)
 	}
-	if cfg, err := reopened.GetTicketConfig(ctx, "g"); err != nil || cfg != (storage.TicketConfig{Category: "legacy-category", SupportRole: "legacy-role", TicketCounter: 8}) {
+	if cfg, err := reopened.GetTicketConfig(ctx, "g"); err != nil || cfg != (storage.TicketConfig{Category: "legacy-category", SupportRole: "legacy-role", CategoryID: "legacy-category", SupportRoleID: "legacy-role", PanelChannelID: "panel-room", TranscriptChannelID: "log", ArchivePolicy: "guild", SendOwnerCopy: true, TicketCounter: 8}) {
 		t.Fatalf("persisted config: %+v, %v", cfg, err)
 	}
 }

@@ -26,67 +26,67 @@ func BuildEmbed(cmdName string, content string, isError bool) *discordgo.Message
 		title = "🏓 Pong!"
 		color = 0x57F287 // Green
 	case "help":
-		title = "📖 รายการคำสั่งทั้งหมด (Commands Help)"
+		title = "📖 รายการคำสั่งทั้งหมด"
 		color = 0x5865F2
 	case "serverinfo":
-		title = "ℹ️ ข้อมูลเซิร์ฟเวอร์ (Server Info)"
+		title = "ℹ️ ข้อมูลเซิร์ฟเวอร์"
 		color = 0x5865F2
 	case "userinfo":
-		title = "👤 ข้อมูลสมาชิก (User Info)"
+		title = "👤 ข้อมูลสมาชิก"
 		color = 0x5865F2
 	case "roleinfo":
-		title = "🏷️ ข้อมูล Role"
+		title = "🏷️ ข้อมูลยศ"
 		color = 0x9B59B6
 	case "avatar":
-		title = "🖼️ รูปโปรไฟล์ (Avatar)"
+		title = "🖼️ รูปโปรไฟล์"
 		color = 0x5865F2
 	case "poll":
-		title = "📊 โพลสำรวจความคิดเห็น (Poll)"
+		title = "📊 โพลสำรวจความคิดเห็น"
 		color = 0x5865F2
 	case "remind":
-		title = "⏰ ระบบแจ้งเตือนความจำ (Reminder)"
+		title = "⏰ ระบบแจ้งเตือนความจำ"
 		color = 0x3498DB
 	case "roll":
-		title = "🎲 ทอยลูกเต๋า (Roll)"
+		title = "🎲 ทอยลูกเต๋า"
 		color = 0xFEE75C // Gold
 	case "coinflip":
-		title = "🪙 โยนหัวก้อย (Coinflip)"
+		title = "🪙 โยนหัวก้อย"
 		color = 0xFEE75C
 	case "choose":
-		title = "✨ ผลการสุ่มเลือก (Choose)"
+		title = "✨ ผลการสุ่มเลือก"
 		color = 0xFEE75C
 	case "timestamp":
 		title = "⏱️ เวลา Discord Timestamp"
 		color = 0x3498DB
 	case "welcome":
-		title = "👋 การตั้งค่าระบบต้อนรับ (Welcome)"
+		title = "👋 การตั้งค่าระบบต้อนรับ"
 		color = 0x5865F2
 	case "role", "roleconfig":
-		title = "🎭 ระบบจัดการ Role"
+		title = "🎭 ระบบจัดการยศ"
 		color = 0x9B59B6
 	case "logconfig":
-		title = "📋 การตั้งค่าช่องบันทึก Logs"
+		title = "📋 ตั้งค่าห้องบันทึกเหตุการณ์"
 		color = 0x5865F2
 	case "voiceactivity":
-		title = "🎙️ สถิติการใช้งานห้องเสียง (Voice Activity)"
+		title = "🎙️ สถิติการใช้งานห้องเสียง"
 		color = 0x2ECC71
 	case "voicetop":
-		title = "🏆 อันดับการใช้งานห้องเสียง (Voice Leaderboard)"
+		title = "🏆 อันดับการใช้งานห้องเสียง"
 		color = 0xF1C40F
 	case "ban", "unban", "kick", "timeout", "untimeout", "warn", "purge":
-		title = "🛡️ จัดการสมาชิกและข้อความ (Moderation)"
+		title = "🛡️ จัดการสมาชิกและข้อความ"
 		color = 0xE67E22
 	case "ticket":
-		title = "🎫 ระบบ Ticket ช่วยเหลือ"
+		title = "🎫 รับเรื่องจากสมาชิก"
 		color = 0x5865F2
 	case "party":
-		title = "🎮 ระบบตั้งตี้เล่นเกม (Party LFG)"
+		title = "🎮 ระบบตั้งตี้เล่นเกม"
 		color = 0x5865F2
 	case "status":
-		title = "📊 สถานะระบบบอท (Bot Status)"
+		title = "📊 สถานะระบบบอท"
 		color = 0x5865F2
 	case "module":
-		title = "🎛️ จัดการโมดูล (Module Management)"
+		title = "🎛️ จัดการระบบ"
 		color = 0x5865F2
 	}
 

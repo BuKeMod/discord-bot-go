@@ -34,6 +34,7 @@ type ticketDiscord struct {
 	revokeSupportAfterRead                  bool
 	supportRevoked                          bool
 	adminRevoked                            bool
+	lifecycleBody, lifecycleTarget          string
 }
 
 func (d *ticketDiscord) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -63,6 +64,10 @@ func (d *ticketDiscord) RoundTrip(r *http.Request) (*http.Response, error) {
 			acl = `[{"id":"g","type":0,"deny":"1024"}]`
 		}
 		return response(200, `{"id":"log","guild_id":"g","permission_overwrites":`+acl+`}`)
+	case r.Method == "POST" && strings.HasSuffix(path, "/channels/log/messages") && !strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/"):
+		body, _ := io.ReadAll(r.Body)
+		d.lifecycleBody, d.lifecycleTarget = string(body), path
+		return response(200, `{"id":"lifecycle"}`)
 	case strings.HasSuffix(path, "/members/bot"):
 		return response(200, `{"roles":["admin-role"]}`)
 	case strings.HasSuffix(path, "/members/owner"):
@@ -157,20 +162,34 @@ func TestTranscriptDeliveryUsesOnlyAuthorizedAudience(t *testing.T) {
 	)
 	for _, tc := range []struct {
 		name, kind, acl, changed string
+		panelTarget              bool
 		wantGuildLog, fail       bool
 		blockDM                  bool
 	}{
 		{name: "dedicated support log", kind: "ticket", acl: restricted, wantGuildLog: true, blockDM: true},
-		{name: "public ticket log uses owner DM", kind: "ticket", acl: `[]`},
-		{name: "unrelated role uses owner DM", kind: "ticket", acl: otherRole},
+		{name: "public ticket destination fails closed", kind: "ticket", acl: `[]`, fail: true},
+		{name: "unrelated role destination fails closed", kind: "ticket", acl: otherRole, fail: true},
 		{name: "moderation log is not a ticket destination", kind: "mod", acl: restricted},
 		{name: "public log and blocked DM keep the room", kind: "ticket", acl: `[]`, fail: true, blockDM: true},
 		{name: "audience widens after destination selection", kind: "ticket", acl: restricted, changed: `[]`, fail: true},
+		{name: "panel channel cannot receive transcript", kind: "ticket", acl: restricted, panelTarget: true, fail: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := &ticketDiscord{archiveACL: tc.acl, changedArchiveACL: tc.changed, blockDM: tc.blockDM}
 			h, s, _ := ticketFixture(t, d)
 			if err := h.Store.SetTicketConfig(t.Context(), "g", "", "support"); err != nil {
+				t.Fatal(err)
+			}
+			cfg, _ := h.Store.GetTicketConfig(t.Context(), "g")
+			cfg.CategoryID, cfg.SupportRoleID = "", "support"
+			cfg.ArchivePolicy = "legacy_dm"
+			if tc.kind == "ticket" {
+				cfg.TranscriptChannelID = "log"
+			}
+			if tc.panelTarget {
+				cfg.PanelChannelID = "log"
+			}
+			if err := h.Store.SaveTicketConfig(t.Context(), "g", cfg); err != nil {
 				t.Fatal(err)
 			}
 			if err := h.Store.SetLogChannel(t.Context(), "g", tc.kind, "log"); err != nil {
@@ -205,6 +224,9 @@ func ticketFixture(t *testing.T, d *ticketDiscord) (*handler, *discordgo.Session
 	if err := store.CreateTicket(t.Context(), "c", "g", "owner", 1, 1); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.SaveTicketConfig(t.Context(), "g", storage.TicketConfig{ArchivePolicy: "dm"}); err != nil {
+		t.Fatal(err)
+	}
 	s, err := discordgo.New("Bot test")
 	if err != nil {
 		t.Fatal(err)
@@ -212,6 +234,65 @@ func ticketFixture(t *testing.T, d *ticketDiscord) (*handler, *discordgo.Session
 	s.Client = &http.Client{Transport: d}
 	h := &handler{Dependencies: feature.Dependencies{Store: store, BotID: "bot", Config: config.Config{GuildID: "g", TicketTranscriptsEnabled: true}}, lifecycle: t.Context()}
 	return h, s, path
+}
+
+func TestTicketLifecycleLogIsMetadataOnlyAndUsesConfiguredLogChannel(t *testing.T) {
+	d := &ticketDiscord{}
+	h, s, _ := ticketFixture(t, d)
+	cfg, err := h.Store.GetTicketConfig(t.Context(), "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.LogChannelID = "log"
+	cfg.TranscriptChannelID = "transcript"
+	if err := h.Store.SaveTicketConfig(t.Context(), "g", cfg); err != nil {
+		t.Fatal(err)
+	}
+	h.lifecycleLog(t.Context(), s, "g", "Ticket #0001 opened · channel c")
+	if d.lifecycleTarget != "/api/v9/channels/log/messages" {
+		t.Fatalf("target = %q", d.lifecycleTarget)
+	}
+	for _, forbidden := range []string{"transcript", "reason", "hello", "<@", "@everyone"} {
+		if strings.Contains(d.lifecycleBody, forbidden) {
+			t.Fatalf("lifecycle payload contains %q: %s", forbidden, d.lifecycleBody)
+		}
+	}
+	if !strings.Contains(d.lifecycleBody, "Ticket #0001 opened") {
+		t.Fatalf("missing event metadata: %s", d.lifecycleBody)
+	}
+}
+
+func TestRequiredArchiveWithoutDestinationRetainsTicket(t *testing.T) {
+	d := &ticketDiscord{}
+	h, s, _ := ticketFixture(t, d)
+	cfg := storage.TicketConfig{ArchivePolicy: "archive"}
+	if err := h.Store.SaveTicketConfig(t.Context(), "g", cfg); err != nil {
+		t.Fatal(err)
+	}
+	err := h.closeTicket(t.Context(), s, closeRequest{"g", "c", "u", "secret reason"}, false)
+	ticket, readErr := h.Store.GetTicket(t.Context(), "c")
+	if err == nil || readErr != nil || ticket.Status != "open" || d.deletes.Load() != 0 || len(d.uploadTargets) != 0 {
+		t.Fatalf("ticket not retained: ticket=%+v close=%v read=%v", ticket, err, readErr)
+	}
+}
+
+func TestGuildArchiveDoesNotCopyToOwnerByDefault(t *testing.T) {
+	d := &ticketDiscord{archiveACL: `[{"id":"g","type":0,"deny":"1024"},{"id":"support","type":0,"allow":"1024"}]`}
+	h, s, _ := ticketFixture(t, d)
+	if err := h.Store.SetTicketConfig(t.Context(), "g", "", "support"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := h.Store.GetTicketConfig(t.Context(), "g")
+	cfg.SupportRoleID, cfg.TranscriptChannelID, cfg.ArchivePolicy = "support", "log", "archive"
+	if err := h.Store.SaveTicketConfig(t.Context(), "g", cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.closeTicket(t.Context(), s, closeRequest{"g", "c", "u", "reason"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.uploadTargets) != 1 || !strings.HasSuffix(d.uploadTargets[0], "/channels/log/messages") {
+		t.Fatalf("unexpected copy delivery: %v", d.uploadTargets)
+	}
 }
 
 func TestCloseKeepsChannelOnFailure(t *testing.T) {
@@ -241,6 +322,11 @@ func TestRestartResumesAfterSuccessfulArchive(t *testing.T) {
 	d := &ticketDiscord{blockDM: true}
 	h, s, path := ticketFixture(t, d)
 	if err := h.Store.SetLogChannel(t.Context(), "g", "ticket", "log"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := h.Store.GetTicketConfig(t.Context(), "g")
+	cfg.TranscriptChannelID, cfg.SupportRoleID = "log", "support"
+	if err := h.Store.SaveTicketConfig(t.Context(), "g", cfg); err != nil {
 		t.Fatal(err)
 	}
 	blockClosedStatus(t, h)

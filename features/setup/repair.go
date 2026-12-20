@@ -110,15 +110,18 @@ func (h *handler) missingRepairTargets(ctx context.Context, s *discordgo.Session
 	if err != nil {
 		return nil, err
 	}
-	for _, kind := range []string{"ticket", "voice", "message", "member", "mod", "all"} {
+	for _, kind := range []string{"voice", "message", "member", "mod", "all"} {
 		add("log:"+kind, logs[kind])
 	}
 	cfg, err := h.Store.GetTicketConfig(ctx, guild)
 	if err != nil {
 		return nil, err
 	}
-	add("ticket_category", cfg.Category)
-	add("ticket_support_role", cfg.SupportRole)
+	add("ticket_category", cfg.CategoryID)
+	add("ticket_panel_channel", cfg.PanelChannelID)
+	add("ticket_transcript_channel", cfg.TranscriptChannelID)
+	add("ticket_log_channel", cfg.LogChannelID)
+	add("ticket_support_role", cfg.SupportRoleID)
 	return targets, nil
 }
 
@@ -154,14 +157,20 @@ func repairReference(key, id string) (repairTarget, bool) {
 	t := repairTarget{key: key, oldID: id}
 	switch key {
 	case "welcome_channel":
-		t.label = "ห้อง Welcome"
+		t.label = "ห้องต้อนรับ"
 	case "log:ticket", "log:voice", "log:mod", "log:member", "log:message", "log:all":
-		t.label = "ห้อง Log " + strings.TrimPrefix(key, "log:")
+		t.label = "ห้องบันทึก" + map[string]string{"mod": "การดูแลสมาชิก", "member": "สมาชิก", "voice": "เสียง", "message": "ข้อความ", "all": "ทั้งหมด", "ticket": "คำขอ"}[strings.TrimPrefix(key, "log:")]
 	case "ticket_category":
-		t.label = "หมวดหมู่ Ticket"
+		t.label = "หมวดห้องคำขอ"
 		t.channelType = discordgo.ChannelTypeGuildCategory
+	case "ticket_panel_channel":
+		t.label = "ห้องรับเรื่อง"
+	case "ticket_transcript_channel":
+		t.label = "ห้องเก็บบทสนทนา"
+	case "ticket_log_channel":
+		t.label = "ห้องบันทึกการรับเรื่อง"
 	case "ticket_support_role":
-		t.label = "ยศ Support Ticket"
+		t.label = "ยศทีมช่วยเหลือ"
 		t.role = true
 	default:
 		return repairTarget{}, false
@@ -312,14 +321,23 @@ func (h *handler) isStillMissing(ctx context.Context, s *discordgo.Session, guil
 			return false, err
 		}
 		return h.channelReferenceMissing(ctx, s, guild, target)
-	case "ticket_category", "ticket_support_role":
+	case "ticket_category", "ticket_support_role", "ticket_panel_channel", "ticket_transcript_channel", "ticket_log_channel":
 		cfg, err := h.Store.GetTicketConfig(ctx, guild)
 		if err != nil {
 			return false, err
 		}
-		current := cfg.Category
+		current := cfg.CategoryID
 		if target.role {
-			current = cfg.SupportRole
+			current = cfg.SupportRoleID
+		} else {
+			switch target.key {
+			case "ticket_panel_channel":
+				current = cfg.PanelChannelID
+			case "ticket_transcript_channel":
+				current = cfg.TranscriptChannelID
+			case "ticket_log_channel":
+				current = cfg.LogChannelID
+			}
 		}
 		if current != target.oldID {
 			return false, nil
@@ -351,6 +369,6 @@ func (h *handler) channelReferenceMissing(ctx context.Context, s *discordgo.Sess
 func finishRepair(s *discordgo.Session, i *discordgo.InteractionCreate, message string) error {
 	return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseUpdateMessage,
-		Data: &discordgo.InteractionResponseData{Content: message, Components: []discordgo.MessageComponent{}},
+		Data: &discordgo.InteractionResponseData{Content: message, Components: []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.Button{Label: "หน้าหลัก", Style: discordgo.SecondaryButton, CustomID: "setup_home"}}}}},
 	})
 }

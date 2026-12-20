@@ -18,12 +18,12 @@ func New(_ feature.Dependencies) feature.Module {
 			{
 				Definition: &discordgo.ApplicationCommand{
 					Name:        "roleinfo",
-					Description: "ดูรายละเอียด role โดยไม่แก้ไขสิทธิ์",
+					Description: "ดูรายละเอียดยศโดยไม่แก้ไขสิทธิ์",
 					Options: []*discordgo.ApplicationCommandOption{
 						{
 							Type:        discordgo.ApplicationCommandOptionRole,
 							Name:        "role",
-							Description: "Role ที่ต้องการดู",
+							Description: "ยศที่ต้องการดู",
 							Required:    true,
 						},
 					},
@@ -76,11 +76,11 @@ func run(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCrea
 			}
 
 			embed := &discordgo.MessageEmbed{
-				Title: fmt.Sprintf("🏷️ ข้อมูล Role: %s", r.Name),
+				Title: fmt.Sprintf("🏷️ ข้อมูลยศ %s", r.Name),
 				Color: color,
 				Fields: []*discordgo.MessageEmbedField{
 					{
-						Name:   "🆔 Role ID",
+						Name:   "🆔 รหัสยศ",
 						Value:  fmt.Sprintf("`%s`", r.ID),
 						Inline: true,
 					},
@@ -130,5 +130,5 @@ func run(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCrea
 			return "", nil
 		}
 	}
-	return "ไม่พบ role นี้", nil
+	return "ไม่พบยศนี้", nil
 }
