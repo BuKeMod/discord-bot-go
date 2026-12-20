@@ -69,3 +69,24 @@ func TestSetGuildModulesEnabledIsAtomic(t *testing.T) {
 		t.Fatalf("partial bulk write persisted: moderation=%v err=%v", got, err)
 	}
 }
+
+func TestRegisteredModuleGroupsUseTheirDefaults(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "dynamic.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.RegisterModules(map[string]bool{"feature.dynamic": true})
+	got, err := s.GetGuildModules(ctx, "guild-a")
+	if err != nil || !got["feature.dynamic"] {
+		t.Fatalf("dynamic defaults = %v, %v", got, err)
+	}
+	if err := s.SetGuildModulesEnabled(ctx, "guild-a", false); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.GetGuildModules(ctx, "guild-a")
+	if err != nil || got["feature.dynamic"] {
+		t.Fatalf("dynamic group not bulk-disabled: %v, %v", got, err)
+	}
+}

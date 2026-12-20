@@ -16,19 +16,19 @@ func New(_ feature.Dependencies) feature.Module {
 			{
 				Definition: &discordgo.ApplicationCommand{
 					Name:        "ping",
-					Description: "ตรวจสอบความหน่วงและการตอบสนองของบอท (Bot Latency)",
+					Description: "ดูเวลาตอบกลับระหว่างบอตกับ Discord",
 				},
 				Execute: func(ctx context.Context, s *discordgo.Session, _ *discordgo.InteractionCreate) (string, error) {
 					latency := s.HeartbeatLatency().Round(time.Millisecond)
 					color := 0x57F287 // Green
-					status := "🟢 ยอดเยี่ยม (Excellent)"
+					status := "🟢 เร็ว"
 					if latency > 200*time.Millisecond {
 						color = 0xFEE75C // Yellow
-						status = "🟡 ปานกลาง (Moderate)"
+						status = "🟡 ปานกลาง"
 					}
 					if latency > 500*time.Millisecond {
 						color = 0xED4245 // Red
-						status = "🔴 ช้า (Slow)"
+						status = "🔴 ช้า"
 					}
 
 					embed := &discordgo.MessageEmbed{
@@ -36,7 +36,7 @@ func New(_ feature.Dependencies) feature.Module {
 						Color: color,
 						Fields: []*discordgo.MessageEmbedField{
 							{
-								Name:   "📶 Gateway Heartbeat",
+								Name:   "📶 เวลาตอบกลับระหว่างบอตกับ Discord",
 								Value:  fmt.Sprintf("`%s`", latency),
 								Inline: true,
 							},
@@ -55,4 +55,3 @@ func New(_ feature.Dependencies) feature.Module {
 		},
 	}
 }
-

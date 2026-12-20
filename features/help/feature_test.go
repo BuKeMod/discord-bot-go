@@ -1,6 +1,7 @@
 package help
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -67,11 +68,58 @@ func TestHelpOnlyExamplesForVisibleCommands(t *testing.T) {
 			for _, field := range h.Embed.Fields {
 				text += "\n" + field.Value
 			}
-			for token, want := range map[string]bool{"/roll": enabled, "/restricted": enabled && permissions == admin, "channel:#ทั่วไป": enabled && permissions == admin, "/setup": permissions == admin, "/module": permissions == admin} {
+			for token, want := range map[string]bool{"/roll": enabled, "/restricted": enabled && permissions == admin, "channel:#ทั่วไป": enabled && permissions == admin, "/doctor": permissions == admin, "/module": permissions == admin} {
 				if strings.Contains(text, token) != want {
 					t.Fatalf("permissions=%d enabled=%v token=%s %s", permissions, enabled, token, text)
 				}
 			}
 		}
+	}
+}
+
+func TestHelpShowsDynamicCommandUnderCatalogCategory(t *testing.T) {
+	dynamic := feature.Module{Name: "daily", Group: "daily", Descriptor: feature.Descriptor{ID: "daily", Name: "Daily", Category: "Community"}, Commands: []feature.Command{{Definition: &discordgo.ApplicationCommand{Name: "daily_quote", Description: "Quote"}, Execute: func(context.Context, *discordgo.Session, *discordgo.InteractionCreate) (string, error) {
+		return "ok", nil
+	}}}}
+	r, err := feature.New(New(feature.Dependencies{}), dynamic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, holder := feature.ContextWithResponse(t.Context())
+	i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{GuildID: "g", Type: discordgo.InteractionApplicationCommand, Member: &discordgo.Member{}, Data: discordgo.ApplicationCommandInteractionData{Name: "help"}}}
+	if _, err := r.Execute(ctx, nil, i); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, field := range holder.Embed.Fields {
+		if field.Name == "Community / Daily" && strings.Contains(field.Value, "/daily_quote") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("dynamic command category missing: %#v", holder.Embed.Fields)
+	}
+}
+
+func TestHelpPaginationAndOutOfRange(t *testing.T) {
+	mods := []feature.Module{New(feature.Dependencies{})}
+	for _, name := range []string{"fun", "party", "logs", "voice", "tickets", "utility"} {
+		mods = append(mods, feature.Text(name, name, name, "ok"))
+	}
+	reg, err := feature.New(mods...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, out := feature.ContextWithResponse(t.Context())
+	i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{Type: discordgo.InteractionApplicationCommand, Data: discordgo.ApplicationCommandInteractionData{Name: "help", Options: []*discordgo.ApplicationCommandInteractionDataOption{{Name: "page", Type: discordgo.ApplicationCommandOptionInteger, Value: float64(99)}}}}}
+	if _, err := reg.Execute(ctx, nil, i); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Components) == 0 || len(out.Embed.Fields) == 0 || !strings.Contains(out.Embed.Footer.Text, "2/2") {
+		t.Fatal("missing navigation or invalid page")
+	}
+	row := out.Components[0].(discordgo.ActionsRow)
+	if row.Components[0].(discordgo.Button).CustomID != "help:1" || !row.Components[1].(discordgo.Button).Disabled {
+		t.Fatal("invalid last page controls")
 	}
 }

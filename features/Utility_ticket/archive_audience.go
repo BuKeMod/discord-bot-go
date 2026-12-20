@@ -11,16 +11,12 @@ func (h *handler) archiveChannelAllowed(ctx context.Context, s *discordgo.Sessio
 	if target == "" || target == ticket.ChannelID {
 		return false
 	}
-	configured, err := h.Store.LogChannel(ctx, ticket.Guild, "ticket")
-	if err != nil || configured != target {
+	settings, err := h.Store.GetTicketConfig(ctx, ticket.Guild)
+	if err != nil || settings.TranscriptChannelID != target || settings.PanelChannelID == target {
 		return false
 	}
 	otherTicket, err := h.Store.GetTicket(ctx, target)
 	if err != nil || otherTicket != nil {
-		return false
-	}
-	settings, err := h.Store.GetTicketConfig(ctx, ticket.Guild)
-	if err != nil {
 		return false
 	}
 	source := archiveSource(ctx, s, ticket)

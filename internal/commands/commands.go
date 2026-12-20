@@ -48,7 +48,7 @@ func (h *Handler) Handle(s *discordgo.Session, i *discordgo.InteractionCreate) {
 				_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 					Type: discordgo.InteractionResponseChannelMessageWithSource,
 					Data: &discordgo.InteractionResponseData{
-						Content: fmt.Sprintf("⚠️ ฟังก์ชันนี้อยู่ในโมดูล **%s** ซึ่งถูกปิดใช้งานในเซิร์ฟเวอร์นี้โดยผู้ดูแลระบบ", moduleDisplayName(mod)),
+						Content: fmt.Sprintf("⚠️ ฟังก์ชันนี้อยู่ในระบบ **%s** ซึ่งถูกปิดใช้งานในเซิร์ฟเวอร์นี้โดยผู้ดูแลระบบ", moduleDisplayName(mod)),
 						Flags:   discordgo.MessageFlagsEphemeral,
 					},
 				})
@@ -75,7 +75,7 @@ func (h *Handler) Handle(s *discordgo.Session, i *discordgo.InteractionCreate) {
 			return
 		}
 		if !enabled {
-			errMsg := fmt.Sprintf("⚠️ คำสั่ง `/%s` อยู่ในโมดูล **%s** ซึ่งถูกปิดใช้งานในเซิร์ฟเวอร์นี้โดยผู้ดูแลระบบ", cmdName, moduleDisplayName(mod))
+			errMsg := fmt.Sprintf("⚠️ คำสั่ง `/%s` อยู่ในระบบ **%s** ซึ่งถูกปิดใช้งานในเซิร์ฟเวอร์นี้โดยผู้ดูแลระบบ", cmdName, moduleDisplayName(mod))
 			embed := BuildEmbed(cmdName, errMsg, true)
 			_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 				Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -128,7 +128,7 @@ func respondModuleCheckUnavailable(s *discordgo.Session, i *discordgo.Interactio
 	_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
-			Content: "⚠️ ตรวจสอบสถานะโมดูลไม่ได้ กรุณาลองอีกครั้ง",
+			Content: "⚠️ ตรวจสอบสถานะระบบไม่ได้ กรุณาลองอีกครั้ง",
 			Flags:   discordgo.MessageFlagsEphemeral,
 		},
 	})

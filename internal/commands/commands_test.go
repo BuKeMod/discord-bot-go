@@ -42,12 +42,17 @@ func TestAdminPanelReportsFailedBulkChange(t *testing.T) {
 		Data:   discordgo.MessageComponentInteractionData{CustomID: "module_action_disable_all"},
 	}}
 	h.Handle(session, action)
+	if !strings.Contains(reply, "module_confirm_disable_all") {
+		t.Fatalf("missing review step %s", reply)
+	}
+	action.Data = discordgo.MessageComponentInteractionData{CustomID: "module_confirm_disable_all"}
+	h.Handle(session, action)
 	if !strings.Contains(reply, "บันทึกการตั้งค่าไม่สำเร็จ") || strings.Contains(reply, "private failure") {
 		t.Fatalf("unexpected failure reply %s", reply)
 	}
 	action.Data = discordgo.MessageComponentInteractionData{CustomID: "module_action_refresh"}
 	h.Handle(session, action)
-	if !strings.Contains(reply, "Moderation**: 🟢") || !strings.Contains(reply, "Roles**: 🔴") {
+	if !strings.Contains(reply, "ดูแลสมาชิก**: เปิดอยู่") || !strings.Contains(reply, "เลือกรับยศ**: ปิดอยู่") {
 		t.Fatalf("unexpected panel after rollback %s", reply)
 	}
 }
@@ -85,6 +90,14 @@ func TestModuleInterception(t *testing.T) {
 			ID: "toggle", Token: "fixture", GuildID: guildID, Type: discordgo.InteractionMessageComponent,
 			Member: &discordgo.Member{User: &discordgo.User{ID: "admin"}, Permissions: discordgo.PermissionAdministrator},
 			Data:   discordgo.MessageComponentInteractionData{CustomID: "module_toggle_select", Values: []string{group}},
+		}})
+		if !strings.Contains(capturedBody, "module_set:off:"+group) || !store.IsModuleEnabled(t.Context(), guildID, group) {
+			t.Fatal("selection must only preview changes")
+		}
+		h.Handle(s, &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+			ID: "confirm", Token: "fixture", GuildID: guildID, Type: discordgo.InteractionMessageComponent,
+			Member: &discordgo.Member{User: &discordgo.User{ID: "admin"}, Permissions: discordgo.PermissionAdministrator},
+			Data:   discordgo.MessageComponentInteractionData{CustomID: "module_set:off:" + group},
 		}})
 		capturedBody = ""
 	}

@@ -27,9 +27,18 @@ type Config struct {
 	DeniedModules            map[string][]string
 }
 
+// HasMessageContent reports whether the running bot has the privileged intent needed to read ticket transcripts.
+func (c Config) HasMessageContent() bool { return c.TicketTranscriptsEnabled || c.MessageLogsEnabled }
+
 var ErrCredentials = errors.New("ต้องระบุ DISCORD_TOKEN และหากจำกัดเซิร์ฟเวอร์เดียวให้ตรวจ DISCORD_GUILD_ID ลองเปิดใน terminal ด้วย -setup หรือกำหนดค่าใน .env")
 
 func Load() (Config, error) {
+	return load()
+}
+
+// LoadWithGroups validates owner restrictions against the runtime feature catalog.
+func LoadWithGroups(groups []string) (Config, error) { return load(groups...) }
+func load(groups ...string) (Config, error) {
 	values, err := readOptional(".env")
 	if err != nil {
 		return Config{}, err
@@ -56,7 +65,7 @@ func Load() (Config, error) {
 	}
 	_, fromFile := values["DISCORD_GUILD_ID"]
 	_, fromEnv := os.LookupEnv("DISCORD_GUILD_ID")
-	c, err := parseScope(lookup, fromFile || fromEnv)
+	c, err := parseScope(lookup, fromFile || fromEnv, groups...)
 	c.Warnings = fileWarnings(values)
 	return c, err
 }
@@ -74,6 +83,12 @@ func readOptional(path string) (map[string]string, error) {
 
 // LoadFile validates the supplied file independently of the process environment.
 func LoadFile(path string) (Config, error) {
+	return loadFile(path)
+}
+func LoadFileWithGroups(path string, groups []string) (Config, error) {
+	return loadFile(path, groups...)
+}
+func loadFile(path string, groups ...string) (Config, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("read configuration file %s: %w", path, err)
@@ -86,7 +101,7 @@ func LoadFile(path string) (Config, error) {
 	if err := validateFileConfigKeys(values); err != nil {
 		return Config{}, err
 	}
-	c, err := parseFileValues(values)
+	c, err := parseFileValues(values, groups...)
 	c.Warnings = fileWarnings(values)
 	return c, err
 }
@@ -129,11 +144,11 @@ func validateFileConfigKeys(values map[string]string) error {
 	return nil
 }
 
-func parseFileValues(values map[string]string) (Config, error) {
+func parseFileValues(values map[string]string, groups ...string) (Config, error) {
 	_, explicit := values["DISCORD_GUILD_ID"]
-	return parseScope(func(name string) string { return values[name] }, explicit)
+	return parseScope(func(name string) string { return values[name] }, explicit, groups...)
 }
-func parseScope(getenv func(string) string, guildConfigured bool) (Config, error) {
+func parseScope(getenv func(string) string, guildConfigured bool, groups ...string) (Config, error) {
 	c := Config{Token: strings.TrimSpace(getenv("DISCORD_TOKEN")), GuildID: strings.TrimSpace(getenv("DISCORD_GUILD_ID")), DBPath: getenv("DB_PATH")}
 	var err error
 	if value := getenv("MULTI_GUILD"); value != "" {
@@ -165,7 +180,7 @@ func parseScope(getenv func(string) string, guildConfigured bool) (Config, error
 	if value := strings.TrimSpace(getenv("BOT_DENIED_MODULES")); value != "" {
 		for _, entry := range strings.Split(value, ",") {
 			parts := strings.Split(strings.TrimSpace(entry), ":")
-			if len(parts) != 2 || !Snowflake(parts[0]) || !validDeniedModule(parts[1]) {
+			if len(parts) != 2 || !Snowflake(parts[0]) || !validDeniedModule(parts[1], groups...) {
 				return c, fmt.Errorf("BOT_DENIED_MODULES entries must be GUILD_ID:module with valid IDs and modules")
 			}
 			c.DeniedModules[parts[0]] = append(c.DeniedModules[parts[0]], parts[1])
@@ -234,7 +249,7 @@ func parseScope(getenv func(string) string, guildConfigured bool) (Config, error
 	return c, nil
 }
 
-func validDeniedModule(key string) bool {
+func validDeniedModule(key string, groups ...string) bool {
 	if _, ok := guildmodule.Lookup(key); ok {
 		return true
 	}
@@ -242,6 +257,14 @@ func validDeniedModule(key string) bool {
 	case "member_logs", "message_logs", "ticket_transcripts", "ticket_no_archive":
 		return true
 	default:
+		if key == "" || len(key) > 80 {
+			return false
+		}
+		for _, allowed := range groups {
+			if key == allowed {
+				return true
+			}
+		}
 		return false
 	}
 }

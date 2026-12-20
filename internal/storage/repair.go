@@ -13,7 +13,7 @@ func (s *Store) RepairAllowed(guild, key string) bool {
 	switch key {
 	case "welcome_channel":
 		group = "welcome"
-	case "ticket_category", "ticket_support_role", "log:ticket":
+	case "ticket_category", "ticket_support_role", "ticket_panel_channel", "ticket_transcript_channel", "ticket_log_channel":
 		group = "tickets"
 	case "log:message":
 		group = "message_logs"
@@ -42,6 +42,12 @@ func (s *Store) RepairSetting(ctx context.Context, guild, key, oldID, newID stri
 		query = "UPDATE ticket_config SET category=? WHERE guild=? AND category=?"
 	case "ticket_support_role":
 		query = "UPDATE ticket_config SET support_role=? WHERE guild=? AND support_role=?"
+	case "ticket_panel_channel":
+		query = "UPDATE ticket_config SET panel_channel_id=? WHERE guild=? AND panel_channel_id=?"
+	case "ticket_transcript_channel":
+		query = "UPDATE ticket_config SET transcript_channel_id=? WHERE guild=? AND transcript_channel_id=?"
+	case "ticket_log_channel":
+		query = "UPDATE ticket_config SET log_channel_id=? WHERE guild=? AND log_channel_id=?"
 	default:
 		query = "UPDATE log_channels SET channel=? WHERE guild=? AND channel=? AND log_type=?"
 		args = append(args, strings.TrimPrefix(key, "log:"))

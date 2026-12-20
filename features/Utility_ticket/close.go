@@ -135,7 +135,14 @@ func (h *handler) startTicketClose(ctx context.Context, s *discordgo.Session, i 
 			return denial, nil
 		}
 	}
-	if h.Store.IsModuleEnabled(ctx, i.GuildID, "ticket_no_archive") {
+	remove, issue := h.checkClose(ctx, s, i)
+	if issue != "" {
+		msg, rows := blocked(i, issue)
+		feature.SetComponents(ctx, rows)
+		feature.SetEmbed(ctx, &discordgo.MessageEmbed{Title: "ยังปิดคำขอไม่ได้", Description: msg, Color: 0xFEE75C})
+		return "ยังปิดคำขอไม่ได้ · " + msg, nil
+	}
+	if remove {
 		if i.Type == discordgo.InteractionApplicationCommand {
 			feature.SetComponents(ctx, []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{
 				discordgo.Button{CustomID: "ticket_close_no_archive", Label: "ยืนยันลบห้องโดยไม่เก็บประวัติ", Style: discordgo.DangerButton},
@@ -143,19 +150,13 @@ func (h *handler) startTicketClose(ctx context.Context, s *discordgo.Session, i 
 			}}})
 			return "ห้องนี้จะถูกลบถาวรโดยไม่บันทึกประวัติ", nil
 		}
-		return "นโยบายเปลี่ยนแล้ว กรุณากดปิด Ticket ใหม่", nil
+		return "นโยบายเปลี่ยนแล้ว กรุณากดปิดคำขอใหม่", nil
 	}
 	req := closeRequest{i.GuildID, i.ChannelID, i.Member.User.ID, reason}
-	if !h.Config.TicketTranscriptsEnabled && !h.Config.MessageLogsEnabled {
-		return "กรุณาให้ผู้ดูแลเปิด Message Content Intent แล้วเริ่มบอทใหม่ หรือเลือกนโยบายไม่เก็บประวัติใน /setup", nil
-	}
-	if !h.Store.IsModuleEnabled(ctx, i.GuildID, "tickets") || !h.Store.IsModuleEnabled(ctx, i.GuildID, "ticket_transcripts") {
-		return "ยังปิด Ticket ไม่ได้ ให้ผู้ดูแลเลือกนโยบายเก็บประวัติใน /setup ห้องนี้จะยังอยู่", nil
-	}
 	if !h.queueClose(s, req, i.Interaction) {
-		return "Ticket นี้กำลังปิดหรือระบบบันทึกประวัติกำลังทำงานเต็ม กรุณาลองอีกครั้ง", nil
+		return "คำขอนี้กำลังปิดหรือระบบบันทึกประวัติกำลังทำงานเต็ม กรุณาลองอีกครั้ง", nil
 	}
-	return "กำลังบันทึกประวัติ ระบบจะเก็บห้องไว้หลังปิด Ticket", nil
+	return "กำลังบันทึกประวัติ ระบบจะเก็บห้องไว้หลังปิดคำขอ", nil
 }
 
 func (h *handler) queueClose(s *discordgo.Session, req closeRequest, interaction *discordgo.Interaction) bool {
@@ -181,9 +182,9 @@ func (h *handler) queueClose(s *discordgo.Session, req closeRequest, interaction
 			slog.Error("ticket close incomplete", "guild", guild, "ticket", channel, "step", err.Error())
 		}
 		if h.lifecycle.Err() == nil && interaction != nil {
-			message := "บันทึกประวัติและปิด Ticket แล้ว ห้องยังอยู่ ผู้ดูแลสามารถใช้ /ticket action:delete_archived ในห้องนี้เพื่อตรวจและยืนยันลบ"
+			message := "บันทึกบทสนทนาและปิดคำขอแล้ว ห้องเดิมยังอยู่"
 			if err != nil {
-				message = "บันทึกประวัติ Ticket ไม่สำเร็จ โปรดตรวจห้อง log หรือ DM แล้วลองอีกครั้ง"
+				message = "ยังปิดคำขอไม่ได้ ห้องเดิมยังอยู่ กรุณาแจ้งผู้ดูแลให้ตรวจการเก็บประวัติ"
 			}
 			if errors.Is(err, errTranscriptLimit) {
 				message = "ประวัติ Ticket เกินขนาดที่ระบบบันทึกได้ ห้องต้นฉบับยังอยู่ กรุณาแจ้งผู้ดูแล"
@@ -233,7 +234,7 @@ func (h *handler) closeTicket(ctx context.Context, s *discordgo.Session, req clo
 	if err != nil || !ticketTextChannel(ch, channel, guild) || ch.NSFW {
 		return errors.New("channel unavailable for transcript")
 	}
-	if (!h.Config.TicketTranscriptsEnabled && !h.Config.MessageLogsEnabled) || !h.Store.IsModuleEnabled(ctx, guild, "tickets") || !h.Store.IsModuleEnabled(ctx, guild, "ticket_transcripts") {
+	if !h.Config.HasMessageContent() || !h.Store.IsModuleEnabled(ctx, guild, "tickets") || !h.Store.IsModuleEnabled(ctx, guild, "ticket_transcripts") {
 		return errors.New("message content intent")
 	}
 	if !recovering && !h.liveTicketCloser(ctx, s, t, req.closer, t.Status == "closed") {
@@ -309,7 +310,8 @@ func (h *handler) closeTicket(ctx context.Context, s *discordgo.Session, req clo
 				return errors.New("save checkpoint")
 			}
 		}
-		if !dmOnly && !archived && h.liveTicketCloser(ctx, s, t, req.closer, t.Status == "closed") {
+		config, configErr := h.Store.GetTicketConfig(ctx, guild)
+		if configErr == nil && config.SendOwnerCopy && !dmOnly && !archived && h.liveTicketCloser(ctx, s, t, req.closer, t.Status == "closed") {
 			if err := h.sendCopy(ctx, s, t, partial, parts); err != nil {
 				slog.Warn("ticket DM unavailable, archive delivered", "ticket", channel, "guild", guild)
 			}
@@ -326,7 +328,11 @@ func (h *handler) closeTicket(ctx context.Context, s *discordgo.Session, req clo
 	if !recovering && !h.liveTicketCloser(ctx, s, t, req.closer, t.Status == "closed") {
 		return errTicketCloserRevoked
 	}
-	return h.markClosed(ctx, channel)
+	if err := h.markClosed(ctx, channel); err != nil {
+		return err
+	}
+	h.lifecycleLog(ctx, s, guild, fmt.Sprintf("Ticket #%04d closed · channel %s", t.TicketNum, channel))
+	return nil
 }
 
 func (h *handler) markClosed(ctx context.Context, channel string) error {
@@ -337,12 +343,19 @@ func (h *handler) markClosed(ctx context.Context, channel string) error {
 }
 
 func (h *handler) destination(ctx context.Context, s *discordgo.Session, t *storage.TicketInfo) (string, bool, error) {
-	logs, err := h.Store.AllLogChannels(ctx, t.Guild)
+	cfg, err := h.Store.GetTicketConfig(ctx, t.Guild)
 	if err != nil {
 		return "", false, errors.New("read destination")
 	}
-	if target := storage.TicketLogTarget(logs); target != "" && h.archiveChannelAllowed(ctx, s, t, target) {
-		return target, false, nil
+	target := cfg.TranscriptChannelID
+	if target != "" {
+		if h.archiveChannelAllowed(ctx, s, t, target) {
+			return target, false, nil
+		}
+		return "", false, errors.New("transcript destination is not private")
+	}
+	if cfg.ArchivePolicy != "dm" && cfg.ArchivePolicy != "legacy_dm" {
+		return "", false, errors.New("transcript destination required")
 	}
 	dm, err := s.UserChannelCreate(t.OwnerID, discordgo.WithContext(ctx))
 	if err != nil || dm == nil || dm.ID == "" {

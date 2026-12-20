@@ -30,7 +30,7 @@ func TestRepairOnlyChangesPreviewedSetting(t *testing.T) {
 	if err := s.SetWelcome(ctx, "a", Welcome{"lost", "keep template"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, v := range [][3]string{{"log:ticket", "lost", "private"}, {"welcome_channel", "lost", "welcome"}, {"ticket_category", "category", "other"}, {"ticket_support_role", "role", "support"}} {
+	for _, v := range [][3]string{{"welcome_channel", "lost", "welcome"}, {"ticket_category", "category", "other"}, {"ticket_support_role", "role", "support"}} {
 		if err := s.RepairSetting(ctx, "a", v[0], v[1], v[2]); err != nil {
 			t.Fatal(err)
 		}
@@ -50,10 +50,10 @@ func TestRepairOnlyChangesPreviewedSetting(t *testing.T) {
 		t.Fatal(w, err)
 	}
 	for _, g := range []string{"a", "b"} {
-		want := TicketConfig{Category: "category", SupportRole: "role", TicketCounter: 1}
+		want := TicketConfig{Category: "category", SupportRole: "role", CategoryID: "category", SupportRoleID: "role", ArchivePolicy: "archive", TicketCounter: 1}
 		if g == "a" {
-			want.Category = "other"
-			want.SupportRole = "support"
+			want.Category, want.CategoryID = "other", "other"
+			want.SupportRole, want.SupportRoleID = "support", "support"
 		}
 		if got, err := s.GetTicketConfig(ctx, g); err != nil || got != want {
 			t.Fatal(g, got, err)
@@ -64,9 +64,6 @@ func TestRepairOnlyChangesPreviewedSetting(t *testing.T) {
 		}
 		for k, id := range logs {
 			want := "lost"
-			if g == "a" && k == "ticket" {
-				want = "private"
-			}
 			if id != want {
 				t.Fatal(g, k, id)
 			}
