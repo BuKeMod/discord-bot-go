@@ -111,13 +111,21 @@ func (h *handler) Check(ctx context.Context, s *discordgo.Session, g string) fea
 		if k != "all" && channels[k] != "" {
 			configured = true
 			id := channels[k]
-			if s != nil && !checked[id] {
+			if s == nil {
+				return feature.HealthReport{State: "error"}
+			}
+			if !checked[id] {
 				checked[id] = true
 				c, err := s.Channel(id, discordgo.WithContext(ctx))
-				if err != nil || c == nil || c.GuildID != g || c.Type != discordgo.ChannelTypeGuildText {
-					return feature.HealthReport{State: "degraded", Detail: "เลือกห้องบันทึกใหม่หรือซ่อมห้องที่ถูกลบ"}
+				if err != nil {
+					return feature.HealthReport{State: "error", Detail: "ตรวจห้องบันทึกไม่ได้ ลองโหลดใหม่"}
 				}
-				if ok, e := featureutil.BotHasChannelPermissions(ctx, s, g, h.BotID, c, discordgo.PermissionViewChannel|discordgo.PermissionSendMessages|discordgo.PermissionEmbedLinks); e != nil || !ok {
+				if c == nil || c.GuildID != g || c.Type != discordgo.ChannelTypeGuildText {
+					return feature.HealthReport{State: "warning", Detail: "เลือกห้องบันทึกใหม่หรือซ่อมห้องที่ถูกลบ"}
+				}
+				if ok, e := featureutil.BotHasChannelPermissions(ctx, s, g, h.BotID, c, discordgo.PermissionViewChannel|discordgo.PermissionSendMessages|discordgo.PermissionEmbedLinks); e != nil {
+					return feature.HealthReport{State: "error", Detail: "ตรวจสิทธิ์ไม่ได้ ลองโหลดใหม่"}
+				} else if !ok {
 					return feature.HealthReport{State: "degraded", Detail: "ให้บอตดูห้อง ส่งข้อความและฝังลิงก์ใน " + featureutil.ChannelLabel(id)}
 				}
 			}

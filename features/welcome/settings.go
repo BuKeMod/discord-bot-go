@@ -74,19 +74,25 @@ func (h *handler) Check(ctx context.Context, s *discordgo.Session, g string) fea
 		return feature.HealthReport{State: "error", Detail: "อ่านการตั้งค่าต้อนรับไม่ได้"}
 	}
 	if !h.Config.WelcomeEnabled && !h.Config.MemberLogsEnabled {
-		return feature.HealthReport{State: "warning", Detail: "ให้เจ้าของบอตเปิดการรับข้อมูลสมาชิกก่อน"}
+		return feature.HealthReport{State: "Missing Permissions", Detail: "ให้เจ้าของบอตเปิด Server Members Intent แล้วเริ่มบอตใหม่"}
 	}
 	if w.Channel == "" {
 		return feature.HealthReport{State: "warning", Detail: "เลือกห้องต้อนรับสมาชิก"}
 	}
-	if s != nil {
-		ch, err := s.Channel(w.Channel, discordgo.WithContext(ctx))
-		if err != nil || ch == nil || ch.GuildID != g || ch.Type != discordgo.ChannelTypeGuildText {
-			return feature.HealthReport{State: "degraded", Detail: "เลือกห้องต้อนรับใหม่"}
-		}
-		if ok, e := featureutil.BotHasChannelPermissions(ctx, s, g, h.BotID, ch, discordgo.PermissionViewChannel|discordgo.PermissionSendMessages); e != nil || !ok {
-			return feature.HealthReport{State: "degraded", Detail: "ให้บอตดูห้องและส่งข้อความได้"}
-		}
+	if s == nil {
+		return feature.HealthReport{State: "error"}
+	}
+	ch, err := s.Channel(w.Channel, discordgo.WithContext(ctx))
+	if err != nil {
+		return feature.HealthReport{State: "error", Detail: "ตรวจห้องต้อนรับไม่ได้ ลองโหลดใหม่"}
+	}
+	if ch == nil || ch.GuildID != g || ch.Type != discordgo.ChannelTypeGuildText {
+		return feature.HealthReport{State: "warning", Detail: "เลือกห้องต้อนรับใหม่"}
+	}
+	if ok, e := featureutil.BotHasChannelPermissions(ctx, s, g, h.BotID, ch, discordgo.PermissionViewChannel|discordgo.PermissionSendMessages); e != nil {
+		return feature.HealthReport{State: "error", Detail: "ตรวจสิทธิ์ไม่ได้ ลองโหลดใหม่"}
+	} else if !ok {
+		return feature.HealthReport{State: "degraded", Detail: "ให้บอตดูห้องและส่งข้อความได้"}
 	}
 	return feature.HealthReport{State: "ok", Detail: "ส่งข้อความที่ " + featureutil.ChannelLabel(w.Channel)}
 }

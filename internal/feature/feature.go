@@ -65,6 +65,7 @@ type Module struct {
 	AdminComponents  bool
 }
 type Registry struct {
+	health          healthCache
 	cancel          context.CancelFunc
 	stops           []func()
 	commands        map[string]Command

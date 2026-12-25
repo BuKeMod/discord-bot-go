@@ -83,6 +83,7 @@ func (h *handler) configure(ctx context.Context, s *discordgo.Session, guild str
 		if err := h.Store.DeleteLogChannel(ctx, guild, logType); err != nil {
 			return "", err
 		}
+		feature.CurrentRegistry(ctx).InvalidateHealth(guild, "logs")
 		if logType == "all" {
 			return "ปิดการส่ง Log ทุกประเภทเรียบร้อยแล้ว", nil
 		}
@@ -113,6 +114,7 @@ func (h *handler) configure(ctx context.Context, s *discordgo.Session, guild str
 		if err := h.Store.SetLogChannel(ctx, guild, logType, ch.ID); err != nil {
 			return "", err
 		}
+		feature.CurrentRegistry(ctx).InvalidateHealth(guild, "logs")
 		if logType == "all" {
 			return fmt.Sprintf("ตั้งค่าช่องบันทึก Log ทั่วไปเป็น <#%s> สำเร็จ", ch.ID), nil
 		}

@@ -25,7 +25,7 @@ func (h *handler) closeReadiness(ctx context.Context, s *discordgo.Session, g st
 		return true, ""
 	}
 	if !h.Config.HasMessageContent() {
-		return false, "ให้เจ้าของบอตเปิดสิทธิ์อ่านเนื้อหาข้อความ (Message Content Intent) แล้วเริ่มบอตใหม่"
+		return false, missingContentIntent
 	}
 	target := c.TranscriptChannelID
 	if target == "" {
@@ -113,6 +113,9 @@ func blocked(i *discordgo.InteractionCreate, issue string) (string, []discordgo.
 	}
 	return issue + " ห้องและข้อความเดิมยังอยู่", []discordgo.MessageComponent{u.Row(u.Button("settings:ticket:start", "แก้การตั้งค่า"), u.Button("setup_doctor", "ตรวจอีกครั้ง"))}
 }
+
+const missingContentIntent = "ให้เจ้าของบอตเปิดสิทธิ์อ่านเนื้อหาข้อความ (Message Content Intent) แล้วเริ่มบอตใหม่"
+
 func (h *handler) Check(ctx context.Context, s *discordgo.Session, g string) feature.HealthReport {
 	if h.Store == nil {
 		return feature.HealthReport{State: "error", Detail: "ยังอ่านข้อมูลไม่ได้"}
@@ -122,13 +125,16 @@ func (h *handler) Check(ctx context.Context, s *discordgo.Session, g string) fea
 		return feature.HealthReport{State: "error", Detail: "อ่านการตั้งค่ารับเรื่องไม่ได้"}
 	}
 	if _, reason := h.closeReadiness(ctx, s, g, c, ""); reason != "" {
+		if reason == missingContentIntent {
+			return feature.HealthReport{State: "Missing Permissions", Detail: reason}
+		}
 		return feature.HealthReport{State: "warning", Detail: reason}
 	}
 	if c.PanelChannelID == "" {
 		return feature.HealthReport{State: "warning", Detail: "เลือกห้องที่สมาชิกจะกดขอความช่วยเหลือ"}
 	}
 	if s == nil {
-		return feature.HealthReport{State: "warning", Detail: "ยังตรวจสิทธิ์ไม่ได้"}
+		return feature.HealthReport{State: "error", Detail: "ยังตรวจสิทธิ์ไม่ได้ ลองโหลดใหม่"}
 	}
 	if issue := h.openIssue(ctx, s, g, c); issue != "" {
 		return feature.HealthReport{State: "degraded", Detail: issue}
@@ -138,7 +144,7 @@ func (h *handler) Check(ctx context.Context, s *discordgo.Session, g string) fea
 	}
 	found, issue := h.findPanel(ctx, s, c.PanelChannelID)
 	if issue != "" {
-		return feature.HealthReport{State: "warning", Detail: issue}
+		return feature.HealthReport{State: "error", Detail: issue}
 	}
 	if !found {
 		return feature.HealthReport{State: "warning", Detail: "ยังไม่พบปุ่มขอความช่วยเหลือในห้องที่เลือก"}

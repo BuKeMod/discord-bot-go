@@ -34,9 +34,11 @@ func (t Toggle) EffectiveText() string {
 
 type ToggleGroup struct {
 	Toggle
-	Match   string
-	Members []feature.Descriptor
-	OptIns  []Toggle
+	Readiness string
+	Reports   map[string]feature.HealthReport
+	Match     string
+	Members   []feature.Descriptor
+	OptIns    []Toggle
 }
 
 // Switches puts the primary switch first, followed by independent logging choices.
@@ -179,6 +181,11 @@ func SetModule(ctx context.Context, store *storage.Store, registry *feature.Regi
 	if err := store.SetModuleEnabled(ctx, guild, key, enabled); err != nil {
 		return err
 	}
+	group := key
+	if key == "member_logs" || key == "message_logs" {
+		group = "logs"
+	}
+	registry.InvalidateHealth(guild, group)
 	if !enabled {
 		registry.NotifyGroupDisabled(guild, key)
 	}

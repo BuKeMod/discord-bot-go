@@ -21,11 +21,13 @@ type handler struct {
 	feature.Dependencies
 }
 type panelFilter struct {
-	Registry *feature.Registry `json:"-"`
-	Search   string            `json:"q,omitempty"`
-	Category string            `json:"c,omitempty"`
-	Status   string            `json:"s,omitempty"`
-	Page     int               `json:"p"`
+	Session  *discordgo.Session `json:"-"`
+	Refresh  bool               `json:"-"`
+	Registry *feature.Registry  `json:"-"`
+	Search   string             `json:"q,omitempty"`
+	Category string             `json:"c,omitempty"`
+	Status   string             `json:"s,omitempty"`
+	Page     int                `json:"p"`
 }
 
 func New(d feature.Dependencies) feature.Module {
@@ -72,7 +74,7 @@ func (h *handler) executeModule(ctx context.Context, s *discordgo.Session, i *di
 		}
 	}
 
-	filter := panelFilter{Registry: feature.CurrentRegistry(ctx)}
+	filter := panelFilter{Session: s, Registry: feature.CurrentRegistry(ctx)}
 	for _, o := range i.ApplicationCommandData().Options {
 		switch o.Name {
 		case "search":
@@ -126,8 +128,9 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 		return true, nil
 	}
 
-	filter := panelFilter{Registry: feature.CurrentRegistry(ctx)}
-	if data, ok := strings.CutPrefix(customID, "module_page:"); ok {
+	filter := panelFilter{Session: s, Registry: feature.CurrentRegistry(ctx)}
+	if kind, data, ok := strings.Cut(customID, ":"); ok && (kind == "module_page" || kind == "module_load") {
+		filter.Refresh = kind == "module_load"
 		if err := json.Unmarshal([]byte(data), &filter); err != nil {
 			return true, respondModuleFailure(s, i)
 		}
@@ -184,9 +187,12 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 		}
 		feature.NotifyGroupDisabled(ctx, i.GuildID, "")
 	case "module_action_refresh":
-		// Just re-fetch and re-render
+		filter.Refresh = true
 	}
 
+	if customID == "module_confirm_enable_all" || customID == "module_confirm_disable_all" {
+		filter.Registry.InvalidateHealth(i.GuildID, "")
+	}
 	guildName := "เซิร์ฟเวอร์นี้"
 	if s != nil && s.State != nil {
 		if g, err := s.State.Guild(i.GuildID); err == nil && g != nil {
@@ -228,6 +234,8 @@ func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guild
 	// Leave room for the introduction and keep each group's switches together.
 	const textLimit = 3900
 	type panelPage struct {
+		groups  []guildsettings.ToggleGroup
+		reserve int
 		text    []rune
 		options []discordgo.SelectMenuOption
 	}
@@ -245,13 +253,16 @@ func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guild
 				status = "เปิดอยู่"
 			}
 			if !item.Allowed {
-				status = "🔒 จำกัดโดยเจ้าของบอท"
+				status = "🔒 จำกัดโดยเจ้าของบอท (Restricted) · ติดต่อเจ้าของบอท"
 			} else {
 				selectOptions = append(selectOptions, discordgo.SelectMenuOption{
 					Label: shorten(fmt.Sprintf("%s %s [%s]", item.Emoji, item.Name, status), 100),
 					Value: item.Key, Description: shorten(item.Description, 100),
 				})
 				status += " · การทำงาน: " + item.EffectiveText() + " · " + item.State
+			}
+			if item.State == "Disabled" {
+				status += " · เปิดสวิตช์เพื่อใช้งาน"
 			}
 			if index > 0 {
 				if item.State == "Suspended" {
@@ -273,13 +284,19 @@ func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guild
 			line := fmt.Sprintf("• %s **%s**: %s\n  %s", item.Emoji, item.Name, status, detail)
 			statusLines = append(statusLines, line)
 		}
+		reserve := 0
+		if group.Enabled && group.Allowed {
+			reserve = 48 + min(50, utf8.RuneCountInString(group.Name)) + 160*len(group.Members)
+		}
 		lines := []rune(strings.Join(statusLines, "\n") + "\n")
 		current := &panels[len(panels)-1]
-		if len(current.text) > 0 && (len(current.options)+len(selectOptions) > 25 || len(current.text)+len(lines) > textLimit) {
+		if len(current.text) > 0 && (len(current.options)+len(selectOptions) > 25 || len(current.text)+len(lines)+current.reserve+reserve > textLimit) {
 			panels = append(panels, panelPage{})
 			current = &panels[len(panels)-1]
 		}
 		current.options = append(current.options, selectOptions...)
+		current.groups = append(current.groups, group)
+		current.reserve += reserve
 		for len(lines) > textLimit {
 			current.text = lines[:textLimit:textLimit]
 			lines = lines[textLimit:]
@@ -290,13 +307,26 @@ func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guild
 	}
 	pages := len(panels)
 	page := max(0, min(filter.Page, pages-1))
-	selectOptions := panels[page].options
+	selected := panels[page]
+	selectOptions := selected.options
+	guildsettings.AssessPage(ctx, filter.Registry, filter.Session, guildID, selected.groups, filter.Refresh)
+	var details strings.Builder
+	for _, group := range selected.groups {
+		if !group.Allowed || !group.Enabled {
+			continue
+		}
+		fmt.Fprintf(&details, "\n**%s** · %s\n", shorten(group.Name, 50), group.Readiness)
+		for _, m := range group.Members {
+			report := group.Reports[m.ID]
+			fmt.Fprintf(&details, "↳ %s · %s — %s\n", shorten(m.Name, 35), report.State, shorten(report.Detail, 90))
+		}
+	}
 
 	embed := &discordgo.MessageEmbed{
 		Title: fmt.Sprintf("🎛️ จัดการระบบ — %s", guildName),
 		Color: 0x5865F2,
 		Description: "เลือกดูรายละเอียดก่อนยืนยัน การเปิดระบบอาจต้องตั้งค่าเพิ่ม กดตรวจความพร้อมเพื่อดูสิ่งที่ขาด\n\n" +
-			string(panels[page].text),
+			string(selected.text) + shorten(details.String(), max(1, textLimit-len(selected.text))),
 		Footer: &discordgo.MessageEmbedFooter{
 			Text: "เฉพาะ Administrator เท่านั้นที่มีสิทธิ์เปลี่ยนการตั้งค่าระบบ",
 		},
@@ -341,6 +371,7 @@ func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guild
 		return u.Button("module_page:"+string(data), label)
 	}
 	refresh := pageButton(page, "โหลดใหม่")
+	refresh.CustomID = strings.Replace(refresh.CustomID, "module_page:", "module_load:", 1)
 	var pagination discordgo.ActionsRow
 	if len(options) == 0 || strings.TrimSpace(filter.Search+filter.Category+filter.Status) != "" {
 		// Bulk controls currently apply guild-wide, never offer them for a filtered list.

@@ -43,7 +43,11 @@ func (h *handler) configure(ctx context.Context, s *discordgo.Session, guild str
 		}
 		return fmt.Sprintf("%s\nห้อง · %s\nข้อความ · %s", state, featureutil.ChannelLabel(w.Channel), w.Message), err
 	case "disable":
-		return "ปิดการต้อนรับแล้ว", h.Store.SetWelcome(ctx, guild, storage.Welcome{})
+		err := h.Store.SetWelcome(ctx, guild, storage.Welcome{})
+		if err == nil {
+			feature.CurrentRegistry(ctx).InvalidateHealth(guild, "welcome")
+		}
+		return "ปิดการต้อนรับแล้ว", err
 	case "set":
 		if !h.Config.WelcomeEnabled && !h.Config.MemberLogsEnabled {
 			return "ให้เจ้าของบอทเปิด Server Members Intent แล้วเริ่มบอทใหม่", nil
@@ -57,6 +61,9 @@ func (h *handler) configure(ctx context.Context, s *discordgo.Session, guild str
 		}
 		if errors.Is(err, guildsettings.ErrWelcomePermissions) {
 			return "บอทต้องมี View Channel และ Send Messages ในห้องนี้", nil
+		}
+		if err == nil {
+			feature.CurrentRegistry(ctx).InvalidateHealth(guild, "welcome")
 		}
 		return "บันทึกการต้อนรับแล้ว", err
 	}

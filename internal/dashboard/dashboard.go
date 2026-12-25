@@ -331,28 +331,19 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, ctx context.Co
 			p.Warning = "ยังไม่ได้เลือกห้องต้อนรับ"
 		}
 	}
-	for _, module := range s.registry.Catalog() {
-		if len(p.Reports) >= 20 {
-			break
-		}
-		if module.Health == nil || (module.Group != "" && !s.store.GroupAllowed(guild, module.Group)) {
-			continue
-		}
-		if module.Group != "" {
-			enabled, err := s.store.ModuleEnabled(ctx, guild, module.Group)
-			if err != nil {
-				p.Reports = append(p.Reports, healthView{Name: module.Descriptor.Name, State: "error", Detail: "อ่านสถานะไม่ได้"})
-				continue
-			}
-			if !enabled {
-				p.Reports = append(p.Reports, healthView{Name: module.Descriptor.Name, State: "disabled", Detail: "ปิดอยู่"})
-				continue
+	var visible []feature.Module
+	for _, m := range s.registry.Catalog() {
+		if m.Health != nil && (m.Group == "" || s.store.GroupAllowed(guild, m.Group)) {
+			visible = append(visible, m)
+			if len(visible) == 20 {
+				break
 			}
 		}
-		checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		report := module.Health.Check(checkCtx, s.discord, guild)
-		cancel()
-		p.Reports = append(p.Reports, healthView{Name: module.Descriptor.Name, State: report.State, Detail: report.Detail})
+	}
+	reports := guildsettings.HealthPage(ctx, s.store, s.registry, s.discord, guild, visible, r.URL.Query().Get("refresh") == "1")
+	for _, m := range visible {
+		report := reports[m.Descriptor.ID]
+		p.Reports = append(p.Reports, healthView{Name: m.Descriptor.Name, State: report.State, Detail: report.Detail})
 	}
 	render(w, "overview", p)
 }
@@ -370,6 +361,7 @@ func (s *Server) modules(w http.ResponseWriter, r *http.Request, ctx context.Con
 	number = max(1, min(number, pages))
 	p := page{CSRF: session.csrf, Guild: guild, Modules: groups[(number-1)*size : min(number*size, len(groups))], WelcomeAllowed: s.welcomeAllowed(guild),
 		Filter: filter, Number: number, Pages: pages, Total: len(groups), Prev: number - 1, Next: number + 1}
+	guildsettings.AssessPage(ctx, s.registry, s.discord, guild, p.Modules, query.Get("refresh") == "1")
 	render(w, "modules", p)
 }
 func (s *Server) setModule(w http.ResponseWriter, r *http.Request, ctx context.Context, guild string) {
@@ -431,6 +423,7 @@ func (s *Server) setWelcome(w http.ResponseWriter, r *http.Request, ctx context.
 		http.Error(w, "การตั้งค่าถูกเปลี่ยนแล้ว กรุณาโหลดหน้าใหม่", http.StatusConflict)
 		return
 	}
+	s.registry.InvalidateHealth(guild, "welcome")
 	http.Redirect(w, r, "/guild/"+guild+"/welcome", http.StatusSeeOther)
 }
 

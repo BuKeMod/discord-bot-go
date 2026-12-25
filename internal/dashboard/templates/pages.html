@@ -65,6 +65,7 @@
 {{if .Warning}}<article class="warning">{{.Warning}}</article>{{end}}
 {{if .WelcomeAllowed}}<p>ห้องต้อนรับ: {{if .Welcome.Channel}}{{.Welcome.Channel}}{{else}}ยังไม่ได้ตั้งค่า{{end}}</p>{{end}}
 <h2>ความพร้อมของระบบ</h2>
+<form method="get"><button name="refresh" value="1">ตรวจอีกครั้ง</button></form>
 {{range .Reports}}
 <article><strong>{{.Name}}</strong> · {{.State}}<p>{{.Detail}}</p></article>
 {{else}}
@@ -88,22 +89,31 @@
   <button>ค้นหา</button>
 </form>
 <p>พบ {{.Total}} กลุ่ม · หน้า {{.Number}}/{{.Pages}}</p>
+<form method="get">
+  <input type="hidden" name="search" value="{{.Filter.Search}}">
+  <input type="hidden" name="category" value="{{.Filter.Category}}">
+  <input type="hidden" name="status" value="{{.Filter.Status}}">
+  <input type="hidden" name="page" value="{{.Number}}">
+  <button name="refresh" value="1">ตรวจความพร้อมหน้านี้อีกครั้ง</button>
+</form>
 <p>การปิดระบบอาจหยุดคำสั่งและงานที่กำลังทำอยู่ รวมถึง Ticket ที่ยังเปิด</p>
 {{range .Modules}}
 <article>
   <h2>{{.Name}}</h2>
+  <p>ความพร้อม: <strong>{{.Readiness}}</strong>{{if not .Allowed}} · ติดต่อเจ้าของบอท{{else if not .Enabled}} · เปิดกลุ่มเพื่อใช้งาน{{end}}</p>
   {{with .Match}}<p>ตรงกับ{{.}}</p>{{end}}
   {{with .HelpHeading}}<small>หมวด {{.}}</small>{{end}}
   {{if .Members}}
   <details open><summary>ฟีเจอร์ในกลุ่ม</summary>
-    <ul>{{range .Members}}<li>{{.Name}}{{with .Description}} — {{.}}{{end}}</li>{{end}}</ul>
+    {{$reports := .Reports}}
+    <ul>{{range .Members}}<li>{{.Name}}{{with .Description}} — {{.}}{{end}}{{with index $reports .ID}} · {{.State}} — {{.Detail}}{{end}}</li>{{end}}</ul>
   </details>
   {{end}}
   {{range $index, $item := .Switches}}
   {{if $index}}<h3>{{.Name}}</h3>{{end}}
   <p>{{.Description}}</p>
   {{if .Allowed}}
-  <p>ตั้งค่าไว้: {{if .Enabled}}เปิด{{else}}ปิด{{end}} · การทำงาน: {{.EffectiveText}} · {{.State}}
+  <p>ตั้งค่าไว้: {{if .Enabled}}เปิด{{else}}ปิด{{end}} · การทำงาน: {{.EffectiveText}}{{if or $index .Enabled}} · {{.State}}{{end}}
     {{if eq .State "Suspended"}} — พักไว้จนกว่าจะเปิดกลุ่มหลัก{{end}}</p>
   <form method="post">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
