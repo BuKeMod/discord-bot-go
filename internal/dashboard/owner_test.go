@@ -148,3 +148,30 @@ func TestOwnerRestrictionWritesDisabledForLegacyPolicy(t *testing.T) {
 		t.Fatalf("legacy policy accepted owner write: %d", w.Code)
 	}
 }
+
+func TestOwnerPageDistinguishesInheritedRestriction(t *testing.T) {
+	s, _ := testServer(t)
+	s.cfg.BotConfig.BotOwnerID = userID
+	store, err := storage.Open(filepath.Join(t.TempDir(), "owner.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	s.store = store
+	registry, err := feature.New(feature.Module{Name: "logs_fixture", Group: "logs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.registry = registry
+	post := url.Values{"csrf": {"csrf"}, "guild": {guildA}, "group": {"logs"}, "restricted": {"true"}}
+	if w := request(s, "POST", "/owner", post, true); w.Code != http.StatusSeeOther {
+		t.Fatalf("restrict logs: %d %s", w.Code, w.Body)
+	}
+	w := request(s, "GET", "/owner?guild="+guildA, nil, true)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "จำกัดผ่านกลุ่มหลัก") {
+		t.Fatalf("owner page should show inherited restriction separately: %d %s", w.Code, w.Body)
+	}
+	if !strings.Contains(w.Body.String(), `name="group" value="member_logs"><input type="hidden" name="restricted" value="true"`) {
+		t.Fatal("child control offered to remove a restriction configured only on the parent")
+	}
+}

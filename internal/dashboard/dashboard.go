@@ -192,30 +192,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 type ownerToggle struct {
 	Key, Name, Description string
-	Restricted             bool
+	Restriction            storage.GroupRestriction
 }
 
 func (s *Server) owner(w http.ResponseWriter, r *http.Request, session loginSession) {
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
-	_, err := s.store.GuildModuleRestrictions(ctx)
-	if err != nil {
-		http.Error(w, "อ่านข้อจำกัดไม่ได้", http.StatusInternalServerError)
-		return
-	}
-	groups := make([]ownerToggle, 0)
-	for _, group := range guildsettings.ModuleOptions(s.registry) {
-		groups = append(groups, ownerToggle{Key: group.Key, Name: group.Name, Description: group.Description})
-	}
-	// Owner controls show the selected guild's persisted state.
 	guild := r.URL.Query().Get("guild")
 	if guild != "" && !config.Snowflake(guild) {
 		http.Error(w, "รหัสเซิร์ฟเวอร์ไม่ถูกต้อง", http.StatusBadRequest)
 		return
 	}
-	if config.Snowflake(guild) {
-		for i := range groups {
-			groups[i].Restricted = !s.store.GroupAllowed(guild, groups[i].Key)
+	var groups []ownerToggle
+	if guild != "" {
+		restrictions := s.store.GuildGroupRestrictions(guild)
+		for _, group := range guildsettings.ModuleOptions(s.registry) {
+			groups = append(groups, ownerToggle{Key: group.Key, Name: group.Name, Description: group.Description, Restriction: restrictions[group.Key]})
 		}
 	}
 	render(w, "owner", page{CSRF: session.csrf, OwnerGroups: groups, OwnerGuild: guild, LegacyOwnerWritesDisabled: len(s.cfg.BotConfig.DeniedModules) != 0})

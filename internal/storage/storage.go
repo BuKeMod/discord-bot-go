@@ -28,6 +28,32 @@ type Store struct {
 type restrictionSnapshot struct{ groups map[string]map[string]bool }
 type Welcome struct{ Channel, Message string }
 
+type GroupRestriction struct {
+	Direct, Inherited bool
+}
+
+// GuildGroupRestrictions returns one policy snapshot for the owner's settings page.
+func (s *Store) GuildGroupRestrictions(guild string) map[string]GroupRestriction {
+	restrictions := make(map[string]GroupRestriction)
+	if s.legacyPolicyActive() {
+		for group := range s.deniedGroups[guild] {
+			restrictions[group] = GroupRestriction{Direct: true}
+		}
+	} else if snapshot := s.ownerPolicy.Load(); snapshot != nil {
+		for group := range snapshot.groups[guild] {
+			restrictions[group] = GroupRestriction{Direct: true}
+		}
+	}
+	for _, group := range []string{"member_logs", "message_logs", "ticket_transcripts", "ticket_no_archive"} {
+		if restrictions[restrictionParent(group)].Direct {
+			value := restrictions[group]
+			value.Inherited = true
+			restrictions[group] = value
+		}
+	}
+	return restrictions
+}
+
 func Open(path string) (*Store, error) {
 	return OpenBaseline(path, installedMigrations()...)
 }
@@ -120,16 +146,7 @@ func (s *Store) GroupAllowed(guild, group string) bool {
 		return true
 	}
 	active := snapshot.groups[guild]
-	if active[group] {
-		return false
-	}
-	if group == "member_logs" || group == "message_logs" {
-		return !active["logs"]
-	}
-	if group == "ticket_transcripts" || group == "ticket_no_archive" {
-		return !active["tickets"]
-	}
-	return true
+	return !active[group] && !active[restrictionParent(group)]
 }
 
 func (s *Store) moduleDenied(ctx context.Context, q restrictionQueryer, guild, group string) (bool, error) {
@@ -145,11 +162,8 @@ type restrictionQueryer interface {
 
 func restrictionDenied(ctx context.Context, q restrictionQueryer, guild, group string) (bool, error) {
 	keys := []string{group}
-	switch group {
-	case "member_logs", "message_logs":
-		keys = append(keys, "logs")
-	case "ticket_transcripts", "ticket_no_archive":
-		keys = append(keys, "tickets")
+	if parent := restrictionParent(group); parent != "" {
+		keys = append(keys, parent)
 	}
 	for _, key := range keys {
 		var restricted int
@@ -164,6 +178,17 @@ func restrictionDenied(ctx context.Context, q restrictionQueryer, guild, group s
 	return false, nil
 }
 
+func restrictionParent(group string) string {
+	switch group {
+	case "member_logs", "message_logs":
+		return "logs"
+	case "ticket_transcripts", "ticket_no_archive":
+		return "tickets"
+	default:
+		return ""
+	}
+}
+
 func (s *Store) legacyPolicyActive() bool {
 	for _, groups := range s.deniedGroups {
 		if len(groups) != 0 {
@@ -174,14 +199,10 @@ func (s *Store) legacyPolicyActive() bool {
 }
 
 func (s *Store) legacyGroupDenied(guild, group string) bool {
-	_, denied := s.deniedGroups[guild][group]
-	if !denied && (group == "message_logs" || group == "member_logs") {
-		_, denied = s.deniedGroups[guild]["logs"]
-	}
-	if !denied && (group == "ticket_transcripts" || group == "ticket_no_archive") {
-		_, denied = s.deniedGroups[guild]["tickets"]
-	}
-	return denied
+	groups := s.deniedGroups[guild]
+	_, denied := groups[group]
+	_, inherited := groups[restrictionParent(group)]
+	return denied || inherited
 }
 
 // GuildModuleRestrictions returns the configured owner policy by guild and group.
