@@ -11,7 +11,10 @@ import (
 	"github.com/bwmarrin/discordgo"
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/featureutil"
+	"personal-discord-bot/internal/storage"
 )
+
+const moduleID = "Voice_activity"
 
 type activeUser struct {
 	guildID   string
@@ -51,7 +54,7 @@ func New(d feature.Dependencies) feature.Module {
 	}
 
 	return feature.Module{
-		Name: "Voice_activity", Group: "voice",
+		Name: moduleID, Group: "voice",
 		Intents: discordgo.IntentsGuildVoiceStates,
 		Start: func(ctx context.Context, s *discordgo.Session) error {
 			if m.Store != nil {
@@ -116,8 +119,7 @@ func New(d feature.Dependencies) feature.Module {
 	}
 }
 
-func (m *module) migrate(ctx context.Context) error {
-	_, err := m.Store.SQL().ExecContext(ctx, `
+const schemaV1 = `
 CREATE TABLE IF NOT EXISTS voice_activity (
     guild TEXT NOT NULL,
     user TEXT NOT NULL,
@@ -125,7 +127,14 @@ CREATE TABLE IF NOT EXISTS voice_activity (
     last_active INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(guild, user)
 );
-CREATE INDEX IF NOT EXISTS idx_voice_activity_top ON voice_activity(guild, total_seconds DESC);`)
+CREATE INDEX IF NOT EXISTS idx_voice_activity_top ON voice_activity(guild, total_seconds DESC);`
+
+func Migrations() storage.Migrations {
+	return storage.Migrations{Module: moduleID, Steps: []string{schemaV1}}
+}
+
+func (m *module) migrate(ctx context.Context) error {
+	_, err := m.Store.SQL().ExecContext(ctx, schemaV1)
 	return err
 }
 

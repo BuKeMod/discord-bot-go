@@ -14,6 +14,8 @@ import (
 	"personal-discord-bot/internal/featureutil"
 )
 
+const moduleID = "Utility_party"
+
 type handler struct {
 	feature.Dependencies
 	repo   *repository
@@ -31,7 +33,7 @@ func New(d feature.Dependencies) feature.Module {
 	dayMinutes := float64(1440)
 
 	return feature.Module{
-		Name: "Utility_party", Group: "party",
+		Name: moduleID, Group: "party",
 		Start: func(ctx context.Context, s *discordgo.Session) error {
 			if h.Store == nil || h.Store.SQL() == nil {
 				return fmt.Errorf("Utility_party requires SQLite")

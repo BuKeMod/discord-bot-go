@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"database/sql"
 	"fmt"
+	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -59,6 +61,11 @@ func installBaseline(db *sql.DB, owners []Migrations) error {
 		return err
 	}
 	if len(history) != 0 {
+		for _, module := range slices.Sorted(maps.Keys(history)) {
+			if _, installed := supported[module]; !installed {
+				slog.Warn("feature not installed; preserving tables, data and migration history", "module", module, "recorded", history[module])
+			}
+		}
 		for _, owner := range owners {
 			if history[owner.Module] != supported[owner.Module] {
 				return fmt.Errorf("%s requires migration; a verified backup is required", owner.Module)

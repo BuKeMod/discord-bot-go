@@ -6,6 +6,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"personal-discord-bot/internal/storage"
 )
 
 type Party struct {
@@ -45,8 +47,7 @@ func (p Party) accepting(now int64) bool {
 	return (p.Status == "open" || p.Status == "full") && (p.ExpiresAt == 0 || p.ExpiresAt > now)
 }
 
-func (r *repository) migrate(ctx context.Context) error {
-	_, err := r.db.ExecContext(ctx, `
+const schemaV1 = `
 CREATE TABLE IF NOT EXISTS utility_parties (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     guild_id TEXT NOT NULL,
@@ -76,7 +77,14 @@ CREATE TABLE IF NOT EXISTS utility_party_card_updates (party_id INTEGER PRIMARY 
 CREATE TRIGGER IF NOT EXISTS utility_party_queue_card AFTER UPDATE OF status,host_id ON utility_parties
 WHEN NEW.message_id<>'' BEGIN
  INSERT OR IGNORE INTO utility_party_card_updates(party_id) VALUES (NEW.id);
-END;
+END;`
+
+func Migrations() storage.Migrations {
+	return storage.Migrations{Module: moduleID, Steps: []string{schemaV1}}
+}
+
+func (r *repository) migrate(ctx context.Context) error {
+	_, err := r.db.ExecContext(ctx, schemaV1+`
 UPDATE utility_parties AS p SET host_id=COALESCE((SELECT m.user_id FROM utility_party_members m
  WHERE m.party_id=p.id ORDER BY m.role,m.joined_at,m.user_id LIMIT 1),p.host_id)
  WHERE p.status IN ('open','full') AND NOT EXISTS (SELECT 1 FROM utility_party_members m WHERE m.party_id=p.id AND m.user_id=p.host_id);
