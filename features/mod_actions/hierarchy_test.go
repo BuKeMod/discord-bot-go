@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/bwmarrin/discordgo"
-	"personal-discord-bot/features/Mod_actions"
+	"personal-discord-bot/features/mod_actions"
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/storage"
 )

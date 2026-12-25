@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/bwmarrin/discordgo"
-	"personal-discord-bot/features/Voice_log"
+	"personal-discord-bot/features/voice_log"
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/storage"
 )

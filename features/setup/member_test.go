@@ -6,10 +6,10 @@ import (
 	"testing"
 
 	"github.com/bwmarrin/discordgo"
-	choose "personal-discord-bot/features/Fun_choose"
-	coin "personal-discord-bot/features/Fun_coinflip"
-	roll "personal-discord-bot/features/Fun_roll"
-	avatar "personal-discord-bot/features/Utility_avatar"
+	choose "personal-discord-bot/features/fun_choose"
+	coin "personal-discord-bot/features/fun_coinflip"
+	roll "personal-discord-bot/features/fun_roll"
+	avatar "personal-discord-bot/features/utility_avatar"
 	"personal-discord-bot/features/ping"
 	"personal-discord-bot/internal/feature"
 )

@@ -67,7 +67,7 @@ func catalog(root string) ([]byte, error) {
 		} else if err != nil {
 			return nil, err
 		}
-		if !featurename.Discoverable(e.Name()) {
+		if !featurename.Valid(e.Name()) {
 			return nil, fmt.Errorf("invalid feature folder: %s", e.Name())
 		}
 		names = append(names, e.Name())
@@ -89,7 +89,7 @@ func catalog(root string) ([]byte, error) {
 	return format.Source(out.Bytes())
 }
 
-// Keep legacy mixed-case paths importable on case-sensitive and insensitive systems.
+// Reject paths that collide on case-insensitive filesystems.
 func checkNames(names []string) error {
 	seen := map[string]string{}
 	for _, name := range names {

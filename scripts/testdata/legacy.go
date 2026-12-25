@@ -4,8 +4,8 @@ package main
 import (
 	"context"
 	"os"
-	party "personal-discord-bot/features/Utility_party"
-	voice "personal-discord-bot/features/Voice_activity"
+	party "personal-discord-bot/features/utility_party"
+	voice "personal-discord-bot/features/voice_activity"
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/storage"
 )
