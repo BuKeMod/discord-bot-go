@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"database/sql"
 	"fmt"
 	"os"
 	"strings"
@@ -24,20 +25,25 @@ func DatabaseStatus(path string, supported map[string]int64) (string, error) {
 		return "", err
 	}
 	defer tx.Rollback()
+	return databaseStatus(tx, supported, nil)
+}
+
+// When provided, history receives the latest recorded version of each owner.
+func databaseStatus(tx *sql.Tx, supported, history map[string]int64) (string, error) {
 	var version int
 	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return "", err
 	}
 	var objects int
-	var history bool
-	if err := tx.QueryRow(`SELECT count(*), count(*) FILTER (WHERE type='table' AND name='schema_migrations') > 0 FROM sqlite_schema`).Scan(&objects, &history); err != nil {
+	var hasHistory bool
+	if err := tx.QueryRow(`SELECT count(*), count(*) FILTER (WHERE type='table' AND name='schema_migrations') > 0 FROM sqlite_schema`).Scan(&objects, &hasHistory); err != nil {
 		return "", err
 	}
 	if version == 0 && objects == 0 {
 		return "empty", nil
 	}
 	const recovery = "upgrade the bot or restore a compatible bot and verified snapshot together"
-	if !history || version < BaselineGeneration {
+	if !hasHistory || version < BaselineGeneration {
 		return "", fmt.Errorf("legacy or incompatible database (user_version=%d, supported=%d): use backup -db PATH -out NEW_PATH and verify the copy before starting with a new database", version, BaselineGeneration)
 	}
 	future := version > BaselineGeneration
@@ -62,6 +68,9 @@ func DatabaseStatus(path string, supported map[string]int64) (string, error) {
 		}
 		if owner == "core" {
 			core = true
+		}
+		if history != nil {
+			history[owner] = recorded
 		}
 		fmt.Fprintf(&details, "\n%q recorded=%d", owner, recorded)
 		limit, installed := supported[owner]

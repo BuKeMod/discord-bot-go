@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+
+	"personal-discord-bot/internal/storage"
 )
 
 type repository struct {
@@ -17,13 +19,19 @@ type job struct {
 	Attempts                         int
 }
 
-func (r *repository) migrate(ctx context.Context) error {
-	_, err := r.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS utility_remind_jobs (
+const schemaV1 = `CREATE TABLE IF NOT EXISTS utility_remind_jobs (
  id TEXT PRIMARY KEY, guild TEXT NOT NULL, user TEXT NOT NULL, message TEXT NOT NULL,
  due INTEGER NOT NULL, next_attempt INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
  status TEXT NOT NULL DEFAULT 'pending', lease_until INTEGER NOT NULL DEFAULT 0);
  CREATE INDEX IF NOT EXISTS utility_remind_due ON utility_remind_jobs(guild,status,next_attempt);
- CREATE INDEX IF NOT EXISTS utility_remind_owner ON utility_remind_jobs(guild,user);`)
+ CREATE INDEX IF NOT EXISTS utility_remind_owner ON utility_remind_jobs(guild,user);`
+
+func Migrations() storage.Migrations {
+	return storage.Migrations{Module: moduleID, Steps: []string{schemaV1}}
+}
+
+func (r *repository) migrate(ctx context.Context) error {
+	_, err := r.db.ExecContext(ctx, schemaV1)
 	return err
 }
 
