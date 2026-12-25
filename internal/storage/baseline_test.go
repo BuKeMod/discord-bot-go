@@ -1,6 +1,7 @@
 package storage_test
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -12,6 +13,23 @@ import (
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/storage"
 )
+
+func TestBaselineNewFileWithParentTraversal(t *testing.T) {
+	dir := t.TempDir()
+	child := filepath.Join(dir, "child")
+	if err := os.Mkdir(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := child + "/../bot.db"
+	store, err := storage.OpenBaseline(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+	if _, err := os.Stat(filepath.Join(dir, "bot.db")); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestBaselineReminderRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bot.db")

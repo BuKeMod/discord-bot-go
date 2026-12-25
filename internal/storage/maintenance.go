@@ -203,11 +203,12 @@ func openDatabaseFile(path, mode string) (*sql.DB, error) {
 	}
 	// A lexical clean of link/../file can select a different database on Unix.
 	if strings.Contains(filepath.ToSlash(path), "../") && filepath.Clean(path) != path {
-		original, err := os.Stat(path)
+		parent, _ := filepath.Split(path)
+		original, err := os.Stat(parent)
 		if err != nil {
 			return nil, err
 		}
-		target, err := os.Stat(abs)
+		target, err := os.Stat(filepath.Dir(abs))
 		if err != nil || !os.SameFile(original, target) {
 			return nil, fmt.Errorf("ambiguous database path %q", path)
 		}
