@@ -37,14 +37,15 @@ func DatabaseStatus(path string, supported map[string]int64) (string, error) {
 		return "empty", nil
 	}
 	const recovery = "upgrade the bot or restore a compatible bot and verified snapshot together"
-	if history && version > BaselineGeneration {
-		return "", fmt.Errorf("newer baseline (user_version=%d, supported=%d): %s", version, BaselineGeneration, recovery)
-	}
-	if !history || version != BaselineGeneration {
+	if !history || version < BaselineGeneration {
 		return "", fmt.Errorf("legacy or incompatible database (user_version=%d, supported=%d): use backup -db PATH -out NEW_PATH and verify the copy before starting with a new database", version, BaselineGeneration)
 	}
-	rows, err := tx.Query(`SELECT module,max(version) FROM schema_migrations GROUP BY module ORDER BY module`)
+	future := version > BaselineGeneration
+	rows, err := tx.Query(`SELECT module,min(version),max(version) FROM schema_migrations GROUP BY module ORDER BY module`)
 	if err != nil {
+		if future {
+			return "", fmt.Errorf("newer baseline (user_version=%d, supported=%d): %s: %w", version, BaselineGeneration, recovery, err)
+		}
 		return "", fmt.Errorf("invalid migration history; verify a backup: %w", err)
 	}
 	defer rows.Close()
@@ -52,12 +53,12 @@ func DatabaseStatus(path string, supported map[string]int64) (string, error) {
 	var core, newer bool
 	for rows.Next() {
 		var owner string
-		var recorded int64
-		if err := rows.Scan(&owner, &recorded); err != nil {
+		var first, recorded int64
+		if err := rows.Scan(&owner, &first, &recorded); err != nil {
 			return "", fmt.Errorf("invalid migration history; verify a backup: %w", err)
 		}
-		if owner == "" || recorded <= 0 {
-			return "", fmt.Errorf("invalid migration history for %q recorded=%d; verify a backup", owner, recorded)
+		if owner == "" || first <= 0 {
+			return "", fmt.Errorf("invalid migration history for %q recorded=%d; verify a backup", owner, first)
 		}
 		if owner == "core" {
 			core = true
@@ -76,6 +77,9 @@ func DatabaseStatus(path string, supported map[string]int64) (string, error) {
 	}
 	if err := rows.Err(); err != nil {
 		return "", err
+	}
+	if future {
+		return "", fmt.Errorf("newer baseline (user_version=%d, supported=%d): %s%s", version, BaselineGeneration, recovery, details.String())
 	}
 	if !core {
 		return "", fmt.Errorf("missing core history; verify a backup before proceeding%s", details.String())

@@ -33,10 +33,11 @@ func TestDatabaseStatus(t *testing.T) {
 		{"empty", "PRAGMA user_version=0", false, []string{"empty"}},
 		{"reinstalled feature", baseline + "INSERT INTO schema_migrations VALUES('Utility_remind',1),('Utility_remind',2)", true, []string{"newer", "Utility_remind", "recorded=2", "supported=1", "upgrade"}},
 		{"absent feature", baseline + "INSERT INTO schema_migrations VALUES('removed',3)", false, []string{"supported", "removed", "recorded=3", "not installed"}},
-		{"future generation", baseline + "PRAGMA user_version=2", true, []string{"newer", "user_version=2", "restore"}},
+		{"future generation", baseline + "PRAGMA user_version=2; INSERT INTO schema_migrations VALUES('core',2),('Utility_remind',2)", true, []string{"newer", "user_version=2", "restore", "core", "Utility_remind", "recorded=2", "supported=1"}},
 		{"supported", baseline, false, []string{"supported", "core", "recorded=1", "supported=1"}},
 		{"newer core", baseline + "INSERT INTO schema_migrations VALUES('core',2)", true, []string{"newer", "core", "recorded=2", "supported=1", "restore"}},
 		{"no core", baseline + "DELETE FROM schema_migrations", true, []string{"core", "backup"}},
+		{"invalid earlier version", baseline + "INSERT INTO schema_migrations VALUES('core',-1)", true, []string{"invalid", "core", "backup"}},
 		{"legacy collision", "PRAGMA user_version=1; CREATE TABLE old(data)", true, []string{"legacy", "user_version=1", "backup"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
