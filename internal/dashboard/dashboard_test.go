@@ -100,7 +100,10 @@ func TestModulesGroupMembersAndShowSuspendedOptIn(t *testing.T) {
 	}
 	w := request(s, "GET", path, nil, true)
 	body := w.Body.String()
-	for _, want := range []string{"Alpha", "Beta", "Suspended", "Disabled", "<h2>นัดเล่นเกม</h2>", `name="module" value="member_logs"`, `name="module" value="message_logs"`, `name="module" value="logs"`} {
+	if strings.Count(body, "Disabled") != 2 {
+		t.Fatal("expected disabled logs and message opt-in")
+	}
+	for _, want := range []string{"Alpha", "Beta", "Suspended", "<h2>นัดเล่นเกม</h2>", `name="module" value="member_logs"`, `name="module" value="message_logs"`, `name="module" value="logs"`} {
 		if strings.Count(body, want) != 1 {
 			t.Errorf("missing or repeated %q", want)
 		}

@@ -214,9 +214,6 @@ func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guild
 		return nil, nil, err
 	}
 
-	var statusLines []string
-	var selectOptions []discordgo.SelectMenuOption
-
 	search, page, category := filter.Search, filter.Page, filter.Category
 	if search != "" {
 		filtered := options[:0]
@@ -247,15 +244,16 @@ func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guild
 		}
 		options = filtered
 	}
-	// Keep the two logging opt-ins beside their parent in Discord's 25-option menu.
-	const pageSize = 23
-	pages := max(1, (len(options)+pageSize-1)/pageSize)
-	page = max(0, min(page, pages-1))
-	start := page * pageSize
-	end := min(start+pageSize, len(options))
-	// Reserve room in the 4096-character embed for instructions and both opt-ins.
-	lineLimit := 3600 / max(1, end-start)
-	for _, group := range options[start:end] {
+	// Leave room for the introduction and keep each group's switches together.
+	const textLimit = 3900
+	type panelPage struct {
+		text    []rune
+		options []discordgo.SelectMenuOption
+	}
+	panels := []panelPage{{}}
+	for _, group := range options {
+		var statusLines []string
+		var selectOptions []discordgo.SelectMenuOption
 		var names []string
 		for _, m := range group.Members {
 			names = append(names, m.Name)
@@ -272,11 +270,9 @@ func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guild
 					Label: shorten(fmt.Sprintf("%s %s [%s]", item.Emoji, item.Name, status), 100),
 					Value: item.Key, Description: shorten(item.Description, 100),
 				})
+				status += " · การทำงาน: " + item.EffectiveText() + " · " + item.State
 			}
 			if index > 0 {
-				if item.Allowed {
-					status += " · " + item.State
-				}
 				if item.State == "Suspended" {
 					status += " (พักไว้จนกว่าจะเปิดกลุ่มหลัก)"
 				}
@@ -290,16 +286,33 @@ func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guild
 			if len(names) > 1 || (len(names) == 1 && names[0] != item.Name) {
 				detail = strings.Join(names, ", ") + "\n  " + detail
 			}
-			line := fmt.Sprintf("• %s **%s**: %s\n  %s", item.Emoji, shorten(item.Name, 80), status, detail)
-			statusLines = append(statusLines, shorten(line, lineLimit))
+			line := fmt.Sprintf("• %s **%s**: %s\n  %s", item.Emoji, item.Name, status, detail)
+			statusLines = append(statusLines, line)
 		}
+		lines := []rune(strings.Join(statusLines, "\n") + "\n")
+		current := &panels[len(panels)-1]
+		if len(current.text) > 0 && (len(current.options)+len(selectOptions) > 25 || len(current.text)+len(lines) > textLimit) {
+			panels = append(panels, panelPage{})
+			current = &panels[len(panels)-1]
+		}
+		current.options = append(current.options, selectOptions...)
+		for len(lines) > textLimit {
+			current.text = lines[:textLimit:textLimit]
+			lines = lines[textLimit:]
+			panels = append(panels, panelPage{})
+			current = &panels[len(panels)-1]
+		}
+		current.text = append(current.text, lines...)
 	}
+	pages := len(panels)
+	page = max(0, min(page, pages-1))
+	selectOptions := panels[page].options
 
 	embed := &discordgo.MessageEmbed{
 		Title: fmt.Sprintf("🎛️ จัดการระบบ — %s", guildName),
 		Color: 0x5865F2,
 		Description: "เลือกดูรายละเอียดก่อนยืนยัน การเปิดระบบอาจต้องตั้งค่าเพิ่ม กดตรวจความพร้อมเพื่อดูสิ่งที่ขาด\n\n" +
-			strings.Join(statusLines, "\n"),
+			string(panels[page].text),
 		Footer: &discordgo.MessageEmbedFooter{
 			Text: "เฉพาะ Administrator เท่านั้นที่มีสิทธิ์เปลี่ยนการตั้งค่าระบบ",
 		},

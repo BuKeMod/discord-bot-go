@@ -19,6 +19,19 @@ type Toggle struct {
 	State            string
 }
 
+// EffectiveText reflects known blockers only. A configured switch is not a
+// successful health check, and live Discord permissions may be unknown.
+func (t Toggle) EffectiveText() string {
+	switch t.State {
+	case "Enabled":
+		return "เปิดใช้งาน"
+	case "Unknown", "":
+		return "ไม่ทราบ"
+	default:
+		return "หยุดอยู่"
+	}
+}
+
 type ToggleGroup struct {
 	Toggle
 	Members []feature.Descriptor
@@ -50,6 +63,22 @@ func ToggleGroups(ctx context.Context, store *storage.Store, registry *feature.R
 		group := &groups[i]
 		group.Enabled = states[group.Key]
 		group.Allowed = store.GroupAllowed(guild, group.Key)
+		group.State = "Unknown"
+		switch {
+		case !group.Allowed:
+			group.State = "Restricted"
+		case !group.Enabled:
+			group.State = "Disabled"
+		case group.Key == "welcome":
+			welcome, err := store.Welcome(ctx, guild)
+			if err == nil {
+				if welcome.Channel == "" {
+					group.State = "Needs Setup"
+				} else if module, ok := registry.LookupFeature("welcome"); ok && module.Intents&discordgo.IntentsGuildMembers == 0 {
+					group.State = "Missing Intent"
+				}
+			}
+		}
 		if group.Key == "logs" && group.Allowed {
 			for _, option := range logOptions {
 				child := Toggle{Group: option.Group, Enabled: states[option.Key], Allowed: store.GroupAllowed(guild, option.Key)}

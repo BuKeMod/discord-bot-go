@@ -8,11 +8,44 @@ import (
 	"strings"
 	"testing"
 
+	"personal-discord-bot/features/welcome"
+	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/storage"
 )
 
+func TestWelcomeRequiresRegisteredSettingsProvider(t *testing.T) {
+	s, _ := testServer(t)
+	path := "/guild/" + guildA
+	for _, mod := range []feature.Module{{Name: "welcome", Group: "welcome"}, welcome.New(feature.Dependencies{Store: s.store})} {
+		reg, err := feature.New(mod)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.registry = reg
+		w := request(s, "GET", path+"/modules", nil, true)
+		if w.Code != 200 || strings.Contains(w.Body.String(), path+"/welcome") != (mod.Settings != nil) {
+			t.Error("wrong welcome link visibility")
+		}
+		if !strings.Contains(w.Body.String(), "ตั้งค่าไว้: เปิด") || !strings.Contains(w.Body.String(), "Needs Setup") || !strings.Contains(w.Body.String(), "การทำงาน: หยุดอยู่") {
+			t.Error("unconfigured welcome appears active")
+		}
+		if mod.Settings == nil {
+			for _, method := range []string{"GET", "POST"} {
+				if w := request(s, method, path+"/welcome", url.Values{"csrf": {"csrf"}}, true); w.Code != 403 {
+					t.Errorf("%s reached missing provider: %d", method, w.Code)
+				}
+			}
+		}
+	}
+}
+
 func TestWelcomeSaveAndConflictWithDiscord(t *testing.T) {
 	s, _ := testServer(t)
+	reg, err := feature.New(welcome.New(feature.Dependencies{Store: s.store}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.registry = reg
 	s.cfg.BotID = "bot"
 	const channel = "423456789012345678"
 	s.discord.Client = &http.Client{Transport: roundTrip(func(r *http.Request) (int, string) {

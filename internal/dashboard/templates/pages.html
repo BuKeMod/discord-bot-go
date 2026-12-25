@@ -23,7 +23,7 @@
     <a href="/">เซิร์ฟเวอร์</a>
     <a href="/guild/{{.Guild}}/overview">ภาพรวม</a>
     <a href="/guild/{{.Guild}}/modules">ระบบ</a>
-    <a href="/guild/{{.Guild}}/welcome">ต้อนรับ</a>
+    {{if .WelcomeAllowed}}<a href="/guild/{{.Guild}}/welcome">ต้อนรับ</a>{{end}}
   </nav>
   {{end}}
 {{end}}
@@ -86,11 +86,11 @@
     <ul>{{range .Members}}<li>{{.Name}}{{with .Description}} — {{.}}{{end}}</li>{{end}}</ul>
   </details>
   {{end}}
-  {{range .Switches}}
-  {{if .State}}<h3>{{.Name}}</h3>{{end}}
+  {{range $index, $item := .Switches}}
+  {{if $index}}<h3>{{.Name}}</h3>{{end}}
   <p>{{.Description}}</p>
   {{if .Allowed}}
-  <p>ตั้งค่าไว้: {{if .Enabled}}เปิด{{else}}ปิด{{end}}{{if .State}} · สถานะ: {{.State}}{{end}}
+  <p>ตั้งค่าไว้: {{if .Enabled}}เปิด{{else}}ปิด{{end}} · การทำงาน: {{.EffectiveText}} · {{.State}}
     {{if eq .State "Suspended"}} — พักไว้จนกว่าจะเปิดกลุ่มหลัก{{end}}</p>
   <form method="post">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">

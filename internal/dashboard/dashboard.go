@@ -171,8 +171,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case parts[2] == "modules" && r.Method == http.MethodPost:
 		s.setModule(w, r, ctx, guildID)
 	case parts[2] == "welcome" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
-		if !s.store.GroupAllowed(guildID, "welcome") {
-			http.Error(w, "ระบบต้อนรับถูกจำกัดโดยเจ้าของบอท", http.StatusForbidden)
+		if !s.welcomeAllowed(guildID) {
+			http.Error(w, "ไม่สามารถตั้งค่าระบบต้อนรับได้", http.StatusForbidden)
 			return
 		}
 		if r.Method == http.MethodGet {
@@ -317,7 +317,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, ctx context.Co
 			p.Ready = "ยังไม่พร้อม"
 		}
 	}
-	p.WelcomeAllowed = s.store.GroupAllowed(guild, "welcome")
+	p.WelcomeAllowed = s.welcomeAllowed(guild)
 	if p.WelcomeAllowed {
 		wlc, err := s.store.Welcome(ctx, guild)
 		if err != nil {
@@ -362,7 +362,7 @@ func (s *Server) modules(w http.ResponseWriter, r *http.Request, ctx context.Con
 		http.Error(w, "อ่านข้อมูลไม่ได้", 500)
 		return
 	}
-	p := page{CSRF: session.csrf, Guild: guild, Modules: groups}
+	p := page{CSRF: session.csrf, Guild: guild, Modules: groups, WelcomeAllowed: s.welcomeAllowed(guild)}
 	render(w, "modules", p)
 }
 func (s *Server) setModule(w http.ResponseWriter, r *http.Request, ctx context.Context, guild string) {
@@ -381,6 +381,11 @@ func (s *Server) setModule(w http.ResponseWriter, r *http.Request, ctx context.C
 	}
 	http.Redirect(w, r, "/guild/"+guild+"/modules", http.StatusSeeOther)
 }
+func (s *Server) welcomeAllowed(guild string) bool {
+	m, ok := s.registry.LookupFeature("welcome")
+	return ok && m.Settings != nil && m.Group == "welcome" && s.store.GroupAllowed(guild, "welcome")
+}
+
 func (s *Server) welcome(w http.ResponseWriter, r *http.Request, ctx context.Context, session loginSession, guild string) {
 	val, err := s.store.Welcome(ctx, guild)
 	if err != nil {
@@ -392,7 +397,7 @@ func (s *Server) welcome(w http.ResponseWriter, r *http.Request, ctx context.Con
 		http.Error(w, "อ่านห้องไม่ได้", 502)
 		return
 	}
-	p := page{CSRF: session.csrf, Guild: guild, Welcome: val}
+	p := page{CSRF: session.csrf, Guild: guild, Welcome: val, WelcomeAllowed: true}
 	if !s.cfg.BotConfig.WelcomeEnabled && !s.cfg.BotConfig.MemberLogsEnabled {
 		p.Warning = "ต้องเปิด Server Members Intent และเริ่มบอทใหม่ก่อนจึงส่งข้อความได้"
 	}
