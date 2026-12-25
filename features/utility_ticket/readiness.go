@@ -8,8 +8,6 @@ import (
 	"personal-discord-bot/internal/storage"
 )
 
-// Only explicit, mutually exclusive flags select a close mode. The legacy
-// archive_policy column alone is also populated for untouched servers.
 func (h *handler) closeReadiness(ctx context.Context, s *discordgo.Session, g string, c storage.TicketConfig, source string) (bool, string) {
 	remove, report := h.closeReport(ctx, s, g, c, source)
 	return remove, report.Detail
@@ -31,7 +29,7 @@ func (h *handler) closeReport(ctx context.Context, s *discordgo.Session, g strin
 		return false, feature.HealthReport{State: "Unknown", Detail: "ตรวจนโยบายเก็บประวัติไม่ได้"}
 	}
 	if !allowed {
-		return false, feature.HealthReport{State: "warning", Detail: "วิธีปิดที่เลือกถูกจำกัดโดยเจ้าของบอต กรุณาเลือกวิธีที่อนุญาต"}
+		return false, feature.HealthReport{State: "Restricted", Detail: "วิธีปิดที่เลือกถูกจำกัดโดยเจ้าของบอต กรุณาเลือกวิธีที่อนุญาต"}
 	}
 	switch c.ArchivePolicy {
 	case "no_archive":

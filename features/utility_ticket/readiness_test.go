@@ -50,6 +50,23 @@ func TestArchiveReadinessDistinguishesUnknownSetupAndPermissions(t *testing.T) {
 	}
 }
 
+func TestArchiveReadinessReportsOwnerRestrictedMode(t *testing.T) {
+	h, _, _ := ticketFixture(t, &ticketDiscord{})
+	ctx := t.Context()
+	if err := h.Store.SetTicketArchivePolicy(ctx, "g", "dm"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Store.SetGuildModuleRestriction(ctx, "owner", "g", storage.TicketArchiveDMRestriction, true); err != nil {
+		t.Fatal(err)
+	}
+	if report := h.Check(ctx, nil, "g"); report.State != "Restricted" || report.Detail == "" {
+		t.Fatalf("expected the saved DM policy to be Restricted, got %+v", report)
+	}
+	if cfg, err := h.Store.GetTicketConfig(ctx, "g"); err != nil || cfg.ArchivePolicy != "dm" {
+		t.Fatalf("owner restriction changed the configured policy: %+v, %v", cfg, err)
+	}
+}
+
 func TestMissingPolicyBlocksConfirmationAndNewRequests(t *testing.T) {
 	h, s, _ := ticketFixture(t, &ticketDiscord{})
 	if _, err := h.Store.SQL().Exec("UPDATE ticket_config SET archive_policy='unconfigured' WHERE guild='g'"); err != nil {

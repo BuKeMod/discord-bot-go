@@ -116,11 +116,10 @@ func (h *handler) Handle(ctx context.Context, s *discordgo.Session, i *discordgo
 		if noArchiveErr == nil && noArchiveAllowed {
 			modeRows = append(modeRows, featureutil.Row(featureutil.Button("settings:ticket:no_archive", "ลบโดยไม่เก็บประวัติ…")))
 		}
-		modeRows = append(modeRows, featureutil.Row(back))
-		rows := []discordgo.MessageComponent{featureutil.Row(discordgo.SelectMenu{MenuType: discordgo.RoleSelectMenu, CustomID: "settings:ticket:role", Placeholder: "???????????????????", MinValues: intP(1), MaxValues: 1})}
+		rows := []discordgo.MessageComponent{featureutil.Row(discordgo.SelectMenu{MenuType: discordgo.RoleSelectMenu, CustomID: "settings:ticket:role", Placeholder: "เลือกยศทีมช่วยเหลือ", MinValues: intP(1), MaxValues: 1})}
 		rows = append(rows, modeRows...)
-		rows = append(rows, featureutil.Row(featureutil.Button(copyID, label)))
-		return featureutil.Menu(s, i, "???????????? ???????????????????????", description, rows...)
+		rows = append(rows, featureutil.Row(back, featureutil.Button(copyID, label)))
+		return featureutil.Menu(s, i, "ทีมช่วยเหลือและวิธีปิดคำขอ", description, rows...)
 	}
 	if action == "no_archive" {
 		return featureutil.Menu(s, i, "เปลี่ยนวิธีปิดทุกคำขอ?", "เมื่อยืนยันปิด ห้องจะถูกลบถาวรและกู้บทสนทนาไม่ได้ รวมถึงคำขอที่เปิดอยู่", featureutil.Row(discordgo.Button{Style: discordgo.DangerButton, CustomID: "settings:ticket:confirm_delete_policy", Label: "ยืนยันเปลี่ยนวิธีปิด"}, back))
