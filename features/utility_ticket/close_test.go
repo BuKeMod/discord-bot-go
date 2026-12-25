@@ -182,9 +182,10 @@ func TestTranscriptDeliveryUsesOnlyAuthorizedAudience(t *testing.T) {
 			}
 			cfg, _ := h.Store.GetTicketConfig(t.Context(), "g")
 			cfg.CategoryID, cfg.SupportRoleID = "", "support"
-			cfg.ArchivePolicy = "legacy_dm"
+			cfg.ArchivePolicy = "dm"
 			if tc.kind == "ticket" {
 				cfg.TranscriptChannelID = "log"
+				cfg.ArchivePolicy = "channel"
 			}
 			if tc.panelTarget {
 				cfg.PanelChannelID = "log"
@@ -270,7 +271,7 @@ func TestTicketLifecycleLogIsMetadataOnlyAndUsesConfiguredLogChannel(t *testing.
 func TestRequiredArchiveWithoutDestinationRetainsTicket(t *testing.T) {
 	d := &ticketDiscord{}
 	h, s, _ := ticketFixture(t, d)
-	cfg := storage.TicketConfig{ArchivePolicy: "archive"}
+	cfg := storage.TicketConfig{ArchivePolicy: "channel"}
 	if err := h.Store.SaveTicketConfig(t.Context(), "g", cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +289,7 @@ func TestGuildArchiveDoesNotCopyToOwnerByDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, _ := h.Store.GetTicketConfig(t.Context(), "g")
-	cfg.SupportRoleID, cfg.TranscriptChannelID, cfg.ArchivePolicy = "support", "log", "archive"
+	cfg.SupportRoleID, cfg.TranscriptChannelID, cfg.ArchivePolicy = "support", "log", "channel"
 	if err := h.Store.SaveTicketConfig(t.Context(), "g", cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -297,6 +298,28 @@ func TestGuildArchiveDoesNotCopyToOwnerByDefault(t *testing.T) {
 	}
 	if len(d.uploadTargets) != 1 || !strings.HasSuffix(d.uploadTargets[0], "/channels/log/messages") {
 		t.Fatalf("unexpected copy delivery: %v", d.uploadTargets)
+	}
+}
+
+func TestRestrictedOwnerCopyDoesNotBlockChannelArchive(t *testing.T) {
+	d := &ticketDiscord{archiveACL: `[{"id":"g","type":0,"deny":"1024"},{"id":"support","type":0,"allow":"1024"}]`}
+	h, s, _ := ticketFixture(t, d)
+	if err := h.Store.SetTicketConfig(t.Context(), "g", "", "support"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := h.Store.GetTicketConfig(t.Context(), "g")
+	cfg.SupportRoleID, cfg.TranscriptChannelID, cfg.ArchivePolicy, cfg.SendOwnerCopy = "support", "log", "channel", true
+	if err := h.Store.SaveTicketConfig(t.Context(), "g", cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Store.SetGuildModuleRestriction(t.Context(), "owner", "g", storage.TicketArchiveDMRestriction, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.closeTicket(t.Context(), s, closeRequest{"g", "c", "u", "reason"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.uploadTargets) != 1 || !strings.HasSuffix(d.uploadTargets[0], "/channels/log/messages") {
+		t.Fatalf("DM restriction blocked channel delivery or sent a copy: %v", d.uploadTargets)
 	}
 }
 
@@ -330,7 +353,7 @@ func TestRestartResumesAfterSuccessfulArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, _ := h.Store.GetTicketConfig(t.Context(), "g")
-	cfg.TranscriptChannelID, cfg.SupportRoleID = "log", "support"
+	cfg.TranscriptChannelID, cfg.SupportRoleID, cfg.ArchivePolicy = "log", "support", "channel"
 	if err := h.Store.SaveTicketConfig(t.Context(), "g", cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -577,35 +600,48 @@ func TestNoArchiveRequiresOptInAndFreshConfirmation(t *testing.T) {
 	h.Config.TicketTranscriptsEnabled = false
 	ctx := t.Context()
 	i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{GuildID: "g", ChannelID: "c", Member: &discordgo.Member{User: &discordgo.User{ID: "owner"}}, Type: discordgo.InteractionMessageComponent}}
-	if h.deleteWithoutArchive(ctx, s, i) == nil {
+	if h.deleteWithoutArchive(ctx, s, i, h.issueNoArchiveConfirmation(i)) == nil {
 		t.Fatal("missing intent authorized deletion")
 	}
 	if err := h.Store.SetTicketPolicy(ctx, "g", false); err != nil {
 		t.Fatal(err)
 	}
-	if msg, err := h.startTicketClose(ctx, s, i, "old confirmation"); err != nil || !strings.Contains(msg, "นโยบาย") {
+	i.Type = discordgo.InteractionApplicationCommand
+	if msg, err := h.startTicketClose(ctx, s, i, "old confirmation"); err != nil || !strings.Contains(msg, "ห้องนี้") {
 		t.Fatal(msg, err)
 	}
+	stale := h.issueNoArchiveConfirmation(i)
 	if err := h.Store.SetTicketPolicy(ctx, "g", true); err != nil {
 		t.Fatal(err)
 	}
-	if h.deleteWithoutArchive(ctx, s, i) == nil {
+	if h.deleteWithoutArchive(ctx, s, i, stale) == nil {
 		t.Fatal("stale confirmation accepted")
 	}
 	if err := h.Store.SetTicketPolicy(ctx, "g", false); err != nil {
 		t.Fatal(err)
 	}
 	i.Member.User.ID = "stranger"
-	if h.deleteWithoutArchive(ctx, s, i) == nil {
+	token := h.issueNoArchiveConfirmation(i)
+	if h.deleteWithoutArchive(ctx, s, i, token) == nil {
 		t.Fatal("stranger deleted ticket")
 	}
 	i.Member.User.ID = "owner"
-	if err := h.deleteWithoutArchive(ctx, s, i); err != nil {
+	if err := h.deleteWithoutArchive(ctx, s, i, h.issueNoArchiveConfirmation(i)); err != nil {
 		t.Fatal(err)
 	}
 	ticket, err := h.Store.GetTicket(ctx, "c")
 	if err != nil || ticket.Status != "closed" || d.deletes.Load() != 1 || d.sends.Load() != 0 {
 		t.Fatal(ticket, err)
+	}
+}
+
+func TestStaticNoArchiveConfirmationCannotDelete(t *testing.T) {
+	d := &ticketDiscord{}
+	h, s, _ := ticketFixture(t, d)
+	i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{GuildID: "g", ChannelID: "c", Member: &discordgo.Member{User: &discordgo.User{ID: "owner"}}, Type: discordgo.InteractionMessageComponent, Data: discordgo.MessageComponentInteractionData{CustomID: "ticket_close_no_archive"}}}
+	handled, err := h.handleComponent(t.Context(), s, i)
+	if err != nil || handled || d.deletes.Load() != 0 {
+		t.Fatalf("static confirmation had an effect: handled=%t deleted=%d err=%v", handled, d.deletes.Load(), err)
 	}
 }
 
@@ -618,7 +654,7 @@ func TestNoArchiveDeletionRecoversSQLiteFailureAfterRestart(t *testing.T) {
 	}
 	blockClosedStatus(t, h)
 	i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{GuildID: "g", ChannelID: "c", Member: &discordgo.Member{User: &discordgo.User{ID: "owner"}}}}
-	if err := h.deleteWithoutArchive(ctx, s, i); err == nil || d.deletes.Load() != 1 {
+	if err := h.deleteWithoutArchive(ctx, s, i, h.issueNoArchiveConfirmation(i)); err == nil || d.deletes.Load() != 1 {
 		t.Fatalf("expected Discord deletion before SQLite failure: %v", err)
 	}
 	if _, err := h.Store.SQL().Exec(`DROP TRIGGER block_closed_status`); err != nil {

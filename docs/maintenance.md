@@ -149,4 +149,6 @@ Check that every source entry appears as `restricted=true` under Active SQLite r
 
 After checking every entry, remove `BOT_DENIED_MODULES` from both the process environment and the selected configuration file, then start the bot. Keep the database with the application and configuration during upgrade or rollback. Audit history remains stored while `BOT_OWNER_ID` is unset; owner requests are denied and stored restrictions continue to apply. Configure `BOT_OWNER_ID` again to view the history in the Owner Dashboard.
 
-The historical `member_logs`, `message_logs`, `ticket_transcripts`, and `ticket_no_archive` group keys remain valid during this transition. `logs` restrictions cover the first two keys; `tickets` restrictions cover the latter two.
+The `member_logs` and `message_logs` keys remain valid and inherit a restriction on `logs`. For Ticket archive policy, use `ticket_archive_channel`, `ticket_archive_dm`, or `ticket_archive_no_archive` to restrict modes separately. `ticket_archive_dm` applies to primary DM delivery and optional DM copies. A restriction on `tickets` covers all three modes.
+
+When checking older configuration entries, replace a `ticket_transcripts` denial with both `ticket_archive_channel` and `ticket_archive_dm`, and replace `ticket_no_archive` with `ticket_archive_no_archive`. A supported SQLite database upgrade applies the same conversion to existing restrictions and retains previous audit history. If a guild used the old fallback DM behavior, the administrator must explicitly select a close policy after upgrade.

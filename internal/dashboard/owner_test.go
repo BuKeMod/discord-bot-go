@@ -95,7 +95,7 @@ func TestOwnerRestrictionRequiresOwnerAndCSRFAndAppliesToGuildSettings(t *testin
 		t.Fatal(err)
 	}
 	s.registry = registry
-	if w := request(s, "GET", "/owner?guild="+guildA, nil, true); w.Code != 200 || !strings.Contains(w.Body.String(), "กลุ่มสวิตช์ของเซิร์ฟเวอร์") {
+	if w := request(s, "GET", "/owner?guild="+guildA, nil, true); w.Code != 200 || !strings.Contains(w.Body.String(), "ข้อจำกัดของเซิร์ฟเวอร์") {
 		t.Fatalf("owner guild controls: %d %s", w.Code, w.Body)
 	}
 	post := url.Values{"guild": {guildA}, "group": {"moderation"}, "restricted": {"true"}, "csrf": {"wrong"}}
@@ -192,5 +192,38 @@ func TestOwnerPageDistinguishesInheritedRestriction(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), `name="group" value="member_logs"><input type="hidden" name="restricted" value="true"`) {
 		t.Fatal("child control offered to remove a restriction configured only on the parent")
+	}
+}
+
+func TestOwnerConfiguresTicketArchiveModesIndependently(t *testing.T) {
+	s, _ := testServer(t)
+	s.cfg.BotConfig.BotOwnerID = userID
+	store, err := storage.Open(filepath.Join(t.TempDir(), "owner.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	s.store = store
+	s.registry, err = feature.New(feature.Module{Name: "ticket_fixture", Group: "tickets"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const channel, dm, noArchive = "ticket_archive_channel", "ticket_archive_dm", "ticket_archive_no_archive"
+	page := request(s, "GET", "/owner?guild="+guildA, nil, true)
+	for _, mode := range []string{channel, dm, noArchive} {
+		if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `name="group" value="`+mode+`"`) {
+			t.Fatalf("missing archive mode %q in owner controls: %d", mode, page.Code)
+		}
+	}
+	post := url.Values{"csrf": {"csrf"}, "guild": {guildA}, "group": {dm}, "restricted": {"true"}}
+	if w := request(s, "POST", "/owner", post, true); w.Code != http.StatusSeeOther {
+		t.Fatalf("restrict DM archives: %d %s", w.Code, w.Body)
+	}
+	if store.GroupAllowed(guildA, dm) || !store.GroupAllowed(guildA, channel) || !store.GroupAllowed(guildA, noArchive) || !store.GroupAllowed(guildB, dm) {
+		t.Fatal("restriction must affect only DM delivery in Guild A")
+	}
+	post.Set("group", "ticket_transcripts")
+	if w := request(s, "POST", "/owner", post, true); w.Code != http.StatusBadRequest {
+		t.Fatalf("retired transcript toggle was accepted: %d", w.Code)
 	}
 }

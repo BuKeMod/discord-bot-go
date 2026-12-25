@@ -31,6 +31,12 @@ type GroupRestriction struct {
 	Direct, Inherited bool
 }
 
+const (
+	TicketArchiveChannelRestriction   = "ticket_archive_channel"
+	TicketArchiveDMRestriction        = "ticket_archive_dm"
+	TicketArchiveNoArchiveRestriction = "ticket_archive_no_archive"
+)
+
 type RestrictionAudit struct {
 	Actor, ChangedAt, Guild, Group string
 	WasRestricted, IsRestricted    bool
@@ -87,7 +93,7 @@ func (s *Store) GuildGroupRestrictions(guild string) map[string]GroupRestriction
 			restrictions[group] = GroupRestriction{Direct: true}
 		}
 	}
-	for _, group := range []string{"member_logs", "message_logs", "ticket_transcripts", "ticket_no_archive"} {
+	for _, group := range []string{"member_logs", "message_logs", TicketArchiveChannelRestriction, TicketArchiveDMRestriction, TicketArchiveNoArchiveRestriction} {
 		if restrictions[restrictionParent(group)].Direct {
 			value := restrictions[group]
 			value.Inherited = true
@@ -225,7 +231,7 @@ func restrictionParent(group string) string {
 	switch group {
 	case "member_logs", "message_logs":
 		return "logs"
-	case "ticket_transcripts", "ticket_no_archive":
+	case "ticket_transcripts", "ticket_no_archive", TicketArchiveChannelRestriction, TicketArchiveDMRestriction, TicketArchiveNoArchiveRestriction:
 		return "tickets"
 	default:
 		return ""
@@ -245,6 +251,14 @@ func (s *Store) legacyGroupDenied(guild, group string) bool {
 	groups := s.deniedGroups[guild]
 	_, denied := groups[group]
 	_, inherited := groups[restrictionParent(group)]
+	if group == TicketArchiveChannelRestriction || group == TicketArchiveDMRestriction {
+		_, legacyDenied := groups["ticket_transcripts"]
+		denied = denied || legacyDenied
+	}
+	if group == TicketArchiveNoArchiveRestriction {
+		_, legacyDenied := groups["ticket_no_archive"]
+		denied = denied || legacyDenied
+	}
 	return denied || inherited
 }
 
@@ -561,10 +575,10 @@ func (s *Store) GetTicketConfig(ctx context.Context, guild string) (TicketConfig
 	var cfg TicketConfig
 	err := s.db.QueryRowContext(ctx, "SELECT category, support_role, ticket_counter, panel_channel_id, transcript_channel_id, log_channel_id, archive_policy, send_owner_copy FROM ticket_config WHERE guild=?", guild).Scan(&cfg.Category, &cfg.SupportRole, &cfg.TicketCounter, &cfg.PanelChannelID, &cfg.TranscriptChannelID, &cfg.LogChannelID, &cfg.ArchivePolicy, &cfg.SendOwnerCopy)
 	if err == sql.ErrNoRows {
-		return TicketConfig{ArchivePolicy: "archive"}, nil
+		return TicketConfig{ArchivePolicy: "unconfigured"}, nil
 	}
 	if cfg.ArchivePolicy == "" {
-		cfg.ArchivePolicy = "archive"
+		cfg.ArchivePolicy = "unconfigured"
 	}
 	cfg.CategoryID, cfg.SupportRoleID = cfg.Category, cfg.SupportRole
 	return cfg, err
@@ -574,7 +588,7 @@ func (s *Store) GetTicketConfig(ctx context.Context, guild string) (TicketConfig
 func (s *Store) SaveTicketConfig(ctx context.Context, guild string, cfg TicketConfig) error {
 	category, support := cfg.CategoryID, cfg.SupportRoleID
 	if cfg.ArchivePolicy == "" {
-		cfg.ArchivePolicy = "archive"
+		cfg.ArchivePolicy = "unconfigured"
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO ticket_config(guild,category,support_role,ticket_counter,panel_channel_id,transcript_channel_id,log_channel_id,archive_policy,send_owner_copy)
 VALUES(?,?,?, ?,?,?,?,?,?) ON CONFLICT(guild) DO UPDATE SET category=excluded.category,support_role=excluded.support_role,
@@ -585,7 +599,7 @@ VALUES(?,?,?, ?,?,?,?,?,?) ON CONFLICT(guild) DO UPDATE SET category=excluded.ca
 
 // UpdateTicketConfigField changes one whitelisted setting without overwriting concurrent policy edits.
 func (s *Store) UpdateTicketConfigField(ctx context.Context, guild, field string, value any) error {
-	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO ticket_config(guild,category,support_role,ticket_counter,archive_policy) VALUES(?, '', '', 0, 'archive')`, guild); err != nil {
+	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO ticket_config(guild,category,support_role,ticket_counter,archive_policy) VALUES(?, '', '', 0, 'unconfigured')`, guild); err != nil {
 		return err
 	}
 	columns := map[string]string{"category": "category", "support_role": "support_role", "panel_channel_id": "panel_channel_id", "transcript_channel_id": "transcript_channel_id", "log_channel_id": "log_channel_id", "send_owner_copy": "send_owner_copy"}
@@ -598,7 +612,7 @@ func (s *Store) UpdateTicketConfigField(ctx context.Context, guild, field string
 }
 
 func (s *Store) SetTicketConfig(ctx context.Context, guild, category, supportRole string) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO ticket_config(guild,category,support_role,ticket_counter,archive_policy) VALUES(?,?,?,0,'archive')
+	_, err := s.db.ExecContext(ctx, `INSERT INTO ticket_config(guild,category,support_role,ticket_counter,archive_policy) VALUES(?,?,?,0,'unconfigured')
 ON CONFLICT(guild) DO UPDATE SET category=excluded.category,support_role=excluded.support_role`, guild, category, supportRole)
 	return err
 }
@@ -609,7 +623,7 @@ func (s *Store) UpdateTicketPanelConfig(ctx context.Context, guild, category, su
 	if len(panelChannel) > 0 {
 		panel = panelChannel[0]
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO ticket_config(guild,category,support_role,ticket_counter,panel_channel_id,archive_policy) VALUES(?,?,?,0,?,'archive')
+	_, err := s.db.ExecContext(ctx, `INSERT INTO ticket_config(guild,category,support_role,ticket_counter,panel_channel_id,archive_policy) VALUES(?,?,?,0,?,'unconfigured')
 ON CONFLICT(guild) DO UPDATE SET category=COALESCE(NULLIF(excluded.category,''),ticket_config.category),
  support_role=COALESCE(NULLIF(excluded.support_role,''),ticket_config.support_role),
  panel_channel_id=COALESCE(NULLIF(excluded.panel_channel_id,''),ticket_config.panel_channel_id)`, guild, category, supportRole, panel)
@@ -623,7 +637,7 @@ func (s *Store) NextTicketNumber(ctx context.Context, guild string) (int, error)
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO ticket_config(guild, category, support_role, ticket_counter, archive_policy) VALUES(?, '', '', 0, 'archive')", guild); err != nil {
+	if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO ticket_config(guild, category, support_role, ticket_counter, archive_policy) VALUES(?, '', '', 0, 'unconfigured')", guild); err != nil {
 		return 0, err
 	}
 	var count int
@@ -728,24 +742,41 @@ func (s *Store) IsModuleEnabled(ctx context.Context, guild, module string) bool 
 	return err == nil && enabled
 }
 
-// SetTicketPolicy records an explicit administrator choice. A missing intent,
-// a failed read or a disabled transcript flag never grants permission to delete.
-func (s *Store) SetTicketPolicy(ctx context.Context, guild string, archive bool) error {
+// ArchivePolicyAllowed checks the selected per-guild close mode against current owner policy.
+func (s *Store) ArchivePolicyAllowed(ctx context.Context, guild, policy string) (bool, error) {
+	if policy != "channel" && policy != "dm" && policy != "no_archive" {
+		return false, errors.New("invalid ticket archive policy")
+	}
+	key := map[string]string{"channel": TicketArchiveChannelRestriction, "dm": TicketArchiveDMRestriction, "no_archive": TicketArchiveNoArchiveRestriction}[policy]
+	if !s.GuildAllowed(guild) {
+		return false, nil
+	}
+	for _, group := range []string{"tickets", key} {
+		denied, err := s.moduleDenied(ctx, s.db, guild, group)
+		if err != nil || denied {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// SetTicketArchivePolicy validates and saves one explicit close mode atomically.
+func (s *Store) SetTicketArchivePolicy(ctx context.Context, guild, policy string) error {
+	if s == nil || s.db == nil || guild == "" {
+		return errors.New("storage unavailable or guild is required")
+	}
+	if policy != "channel" && policy != "dm" && policy != "no_archive" {
+		return errors.New("invalid ticket archive policy")
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	key := map[string]string{"channel": TicketArchiveChannelRestriction, "dm": TicketArchiveDMRestriction, "no_archive": TicketArchiveNoArchiveRestriction}[policy]
 	denied := !s.GuildAllowed(guild)
-	for _, group := range []string{"tickets", "ticket_transcripts"} {
+	for _, group := range []string{"tickets", key} {
 		blocked, checkErr := s.moduleDenied(ctx, tx, guild, group)
-		if checkErr != nil {
-			return checkErr
-		}
-		denied = denied || blocked
-	}
-	if !archive {
-		blocked, checkErr := s.moduleDenied(ctx, tx, guild, "ticket_no_archive")
 		if checkErr != nil {
 			return checkErr
 		}
@@ -754,20 +785,19 @@ func (s *Store) SetTicketPolicy(ctx context.Context, guild string, archive bool)
 	if denied {
 		return errors.New("ticket policy restricted by owner")
 	}
-	policy := "no_archive"
-	if archive {
-		policy = "archive"
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO guild_modules(guild,module,enabled)
-	VALUES (?, 'ticket_transcripts', ?), (?, 'ticket_no_archive', ?)
-	ON CONFLICT(guild,module) DO UPDATE SET enabled=excluded.enabled`, guild, archive, guild, !archive); err != nil {
-		return err
-	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO ticket_config(guild,category,support_role,ticket_counter,archive_policy)
 	VALUES(?, '', '', 0, ?) ON CONFLICT(guild) DO UPDATE SET archive_policy=excluded.archive_policy`, guild, policy); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// SetTicketPolicy keeps the former two-choice call sites source compatible.
+func (s *Store) SetTicketPolicy(ctx context.Context, guild string, archive bool) error {
+	if archive {
+		return s.SetTicketArchivePolicy(ctx, guild, "channel")
+	}
+	return s.SetTicketArchivePolicy(ctx, guild, "no_archive")
 }
 
 // SetModuleEnabled updates the toggle status of a module for a guild.

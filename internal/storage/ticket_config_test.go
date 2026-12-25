@@ -11,7 +11,7 @@ func TestTicketConfigPersistsDeliverySettingsAndCounter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := TicketConfig{PanelChannelID: "panel", Category: "category", SupportRole: "support", CategoryID: "category", SupportRoleID: "support", TranscriptChannelID: "transcript", LogChannelID: "legacy", ArchivePolicy: "guild", SendOwnerCopy: true, TicketCounter: 7}
+	cfg := TicketConfig{PanelChannelID: "panel", Category: "category", SupportRole: "support", CategoryID: "category", SupportRoleID: "support", TranscriptChannelID: "transcript", LogChannelID: "legacy", ArchivePolicy: "channel", SendOwnerCopy: true, TicketCounter: 7}
 	if err := s.SaveTicketConfig(t.Context(), "guild", cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestTicketFieldUpdatePreservesConcurrentPolicy(t *testing.T) {
 	}
 }
 
-func TestNewTicketConfigDefaultsToRequiredArchive(t *testing.T) {
+func TestNewTicketConfigStartsUnconfigured(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "default.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +61,36 @@ func TestNewTicketConfigDefaultsToRequiredArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, err := s.GetTicketConfig(t.Context(), "new-guild")
-	if err != nil || cfg.ArchivePolicy != "archive" {
+	if err != nil || cfg.ArchivePolicy != "unconfigured" {
 		t.Fatalf("config=%+v err=%v", cfg, err)
+	}
+}
+
+func TestArchivePolicyRestrictionBlocksSaveAndRetainsExistingChoice(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "policy-restriction.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.SetTicketArchivePolicy(t.Context(), "g", "dm"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetGuildModuleRestriction(t.Context(), "owner", "g", TicketArchiveDMRestriction, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTicketArchivePolicy(t.Context(), "g", "dm"); err == nil {
+		t.Fatal("restricted DM policy was saved")
+	}
+	cfg, err := s.GetTicketConfig(t.Context(), "g")
+	if err != nil || cfg.ArchivePolicy != "dm" {
+		t.Fatalf("saved choice changed: %+v %v", cfg, err)
+	}
+	allowed, err := s.ArchivePolicyAllowed(t.Context(), "g", "dm")
+	if err != nil || allowed {
+		t.Fatalf("restricted DM remained allowed: %t %v", allowed, err)
+	}
+	allowed, err = s.ArchivePolicyAllowed(t.Context(), "g", "channel")
+	if err != nil || !allowed {
+		t.Fatalf("channel policy was coupled to DM restriction: %t %v", allowed, err)
 	}
 }

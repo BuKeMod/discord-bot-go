@@ -38,11 +38,7 @@ func (h *handler) wizard(ctx context.Context, s *discordgo.Session, i *discordgo
 		if c.PanelChannelID == "" {
 			return u.Menu(s, i, "ยังไม่ได้เลือกห้อง", "เลือกห้องที่จะวางปุ่มก่อน หรือให้บอตสร้างห้องให้", u.Row(back, advanced))
 		}
-		modes, err := h.Store.GetGuildModules(ctx, i.GuildID)
-		if err != nil {
-			return err
-		}
-		return u.Menu(s, i, "ยืนยันวางปุ่มรับเรื่อง?", "ห้อง · "+u.ChannelLabel(c.PanelChannelID)+"\nใช้การตั้งค่าเดิม ไม่สร้างห้องเพิ่ม\n"+policyLabel(modes), u.Row(u.Button("settings:ticket:publish_"+c.PanelChannelID, "ยืนยันวางปุ่ม"), advanced))
+		return u.Menu(s, i, "ยืนยันวางปุ่มรับเรื่อง?", "ห้อง · "+u.ChannelLabel(c.PanelChannelID)+"\nใช้การตั้งค่าเดิม ไม่สร้างห้องเพิ่ม\n"+archivePolicyLabel(c.ArchivePolicy), u.Row(u.Button("settings:ticket:publish_"+c.PanelChannelID, "ยืนยันวางปุ่ม"), advanced))
 	}
 	withLog := strings.HasPrefix(action, "logplan_") || strings.HasPrefix(action, "applylog_")
 	if action == "auto" || action == "pick" || strings.HasPrefix(action, "logplan_") {
@@ -129,14 +125,18 @@ func (h *handler) wizard(ctx context.Context, s *discordgo.Session, i *discordgo
 // Persist each confirmed channel before creating the next. Never claim an
 // unrelated channel solely because its name matches an interrupted setup.
 func (h *handler) provision(ctx context.Context, s *discordgo.Session, g string, c *storage.TicketConfig, selected string, withLog bool) string {
-	if !h.Store.GroupAllowed(g, "ticket_transcripts") || !h.Config.HasMessageContent() {
+	allowed, policyErr := h.Store.ArchivePolicyAllowed(ctx, g, "channel")
+	if policyErr != nil || !allowed {
+		return "วิธีเก็บประวัติในห้องถูกจำกัดโดยเจ้าของบอตหรือยังตรวจไม่ได้"
+	}
+	if !h.Config.HasMessageContent() {
 		return "ให้เจ้าของบอตอนุญาตเก็บประวัติและเปิดสิทธิ์อ่านเนื้อหาข้อความ (Message Content Intent) ก่อน"
 	}
-	m, err := h.Store.GetGuildModules(ctx, g)
+	_, err := h.Store.GetGuildModules(ctx, g)
 	if err != nil {
 		return "อ่านการตั้งค่าไม่ได้"
 	}
-	if m["ticket_no_archive"] || c.ArchivePolicy == "dm" || c.ArchivePolicy == "legacy_dm" {
+	if c.ArchivePolicy == "no_archive" || c.ArchivePolicy == "dm" {
 		return "พบวิธีปิดแบบเดิม หากต้องการเก็บประวัติในเซิร์ฟเวอร์ ให้เลือกเก็บประวัติก่อนปิดในเมนูตั้งค่าเพิ่มเติมก่อน"
 	}
 	if selected != "new" {

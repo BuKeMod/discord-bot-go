@@ -50,7 +50,7 @@ func (h *handler) start(ctx context.Context, s *discordgo.Session) error {
 			if ctx.Err() != nil {
 				return
 			}
-			if h.Store.IsModuleEnabled(ctx, j.guild, "tickets") && h.Store.IsModuleEnabled(ctx, j.guild, "ticket_transcripts") {
+			if h.Store.IsModuleEnabled(ctx, j.guild, "tickets") {
 				h.queueClose(s, j, nil)
 			}
 		}
@@ -131,7 +131,8 @@ func (h *handler) startTicketClose(ctx context.Context, s *discordgo.Session, i 
 			return denial, err
 		}
 		// An administrator can refresh the transcript of a closed ticket before deleting it.
-		if _, _, err := h.archivedTicket(ctx, i); err != nil || h.Store.IsModuleEnabled(ctx, i.GuildID, "ticket_no_archive") {
+		cfg, cfgErr := h.Store.GetTicketConfig(ctx, i.GuildID)
+		if _, _, err := h.archivedTicket(ctx, i); err != nil || cfgErr != nil || cfg.ArchivePolicy == "no_archive" {
 			return denial, nil
 		}
 	}
@@ -144,8 +145,12 @@ func (h *handler) startTicketClose(ctx context.Context, s *discordgo.Session, i 
 	}
 	if remove {
 		if i.Type == discordgo.InteractionApplicationCommand {
+			token := h.issueNoArchiveConfirmation(i)
+			if token == "" {
+				return "สร้างคำยืนยันไม่ได้ กรุณาลองปิดคำขออีกครั้ง", nil
+			}
 			feature.SetComponents(ctx, []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{
-				discordgo.Button{CustomID: "ticket_close_no_archive", Label: "ยืนยันลบห้องโดยไม่เก็บประวัติ", Style: discordgo.DangerButton},
+				discordgo.Button{CustomID: "ticket_close_no_archive:" + token, Label: "ยืนยันลบห้องโดยไม่เก็บประวัติ", Style: discordgo.DangerButton},
 				discordgo.Button{CustomID: "ticket_close_cancel", Label: "ยกเลิก", Style: discordgo.SecondaryButton},
 			}}})
 			return "ห้องนี้จะถูกลบถาวรโดยไม่บันทึกประวัติ", nil
@@ -234,7 +239,12 @@ func (h *handler) closeTicket(ctx context.Context, s *discordgo.Session, req clo
 	if err != nil || !ticketTextChannel(ch, channel, guild) || ch.NSFW {
 		return errors.New("channel unavailable for transcript")
 	}
-	if !h.Config.HasMessageContent() || !h.Store.IsModuleEnabled(ctx, guild, "tickets") || !h.Store.IsModuleEnabled(ctx, guild, "ticket_transcripts") {
+	cfg, configErr := h.Store.GetTicketConfig(ctx, guild)
+	if configErr != nil || (cfg.ArchivePolicy != "channel" && cfg.ArchivePolicy != "dm") {
+		return errors.New("archive policy is not configured")
+	}
+	permitted, policyErr := h.Store.ArchivePolicyAllowed(ctx, guild, cfg.ArchivePolicy)
+	if policyErr != nil || !permitted || !h.Config.HasMessageContent() || !h.Store.IsModuleEnabled(ctx, guild, "tickets") {
 		return errors.New("message content intent")
 	}
 	if !recovering && !h.liveTicketCloser(ctx, s, t, req.closer, t.Status == "closed") {
@@ -347,14 +357,17 @@ func (h *handler) destination(ctx context.Context, s *discordgo.Session, t *stor
 	if err != nil {
 		return "", false, errors.New("read destination")
 	}
-	target := cfg.TranscriptChannelID
-	if target != "" {
+	if cfg.ArchivePolicy == "channel" {
+		target := cfg.TranscriptChannelID
+		if target == "" {
+			return "", false, errors.New("transcript destination required")
+		}
 		if h.archiveChannelAllowed(ctx, s, t, target) {
 			return target, false, nil
 		}
 		return "", false, errors.New("transcript destination is not private")
 	}
-	if cfg.ArchivePolicy != "dm" && cfg.ArchivePolicy != "legacy_dm" {
+	if cfg.ArchivePolicy != "dm" {
 		return "", false, errors.New("transcript destination required")
 	}
 	dm, err := s.UserChannelCreate(t.OwnerID, discordgo.WithContext(ctx))
@@ -379,7 +392,10 @@ func (h *handler) sendCopy(ctx context.Context, s *discordgo.Session, t *storage
 
 // This path is exclusive to a fresh, explicit no-archive confirmation.
 // Recovery and legacy confirmations must never fall back to deleting a room.
-func (h *handler) deleteWithoutArchive(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) error {
+func (h *handler) deleteWithoutArchive(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate, token string) error {
+	if !h.consumeNoArchiveConfirmation(i, token) {
+		return errors.New("invalid or expired no archive confirmation")
+	}
 	if _, busy := h.active.LoadOrStore(i.ChannelID, true); busy {
 		return errors.New("close in progress")
 	}
@@ -391,9 +407,13 @@ func (h *handler) deleteWithoutArchive(ctx context.Context, s *discordgo.Session
 	if err != nil || ch == nil || ch.ID != i.ChannelID || ch.GuildID != i.GuildID {
 		return errors.New("channel")
 	}
-	settings, err := h.Store.GetGuildModules(ctx, i.GuildID)
-	if err != nil || !settings["tickets"] || !settings["ticket_no_archive"] || settings["ticket_transcripts"] {
+	cfg, err := h.Store.GetTicketConfig(ctx, i.GuildID)
+	if err != nil || cfg.ArchivePolicy != "no_archive" || !h.Store.IsModuleEnabled(ctx, i.GuildID, "tickets") {
 		return errors.New("no archive not authorized")
+	}
+	allowed, err := h.Store.ArchivePolicyAllowed(ctx, i.GuildID, "no_archive")
+	if err != nil || !allowed {
+		return errors.New("no archive restricted by owner")
 	}
 	ticket, err := h.Store.GetTicket(ctx, i.ChannelID)
 	if err != nil || ticket == nil || ticket.Guild != i.GuildID || ticket.Status != "open" || !h.liveTicketCloser(ctx, s, ticket, i.Member.User.ID, false) {

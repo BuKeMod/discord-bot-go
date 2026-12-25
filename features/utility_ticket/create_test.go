@@ -47,6 +47,9 @@ func TestRepostTicketPanelPreservesOmittedSettings(t *testing.T) {
 	if err := store.SetModuleEnabled(ctx, "g", "ticket_transcripts", true); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.SetTicketArchivePolicy(ctx, "g", "channel"); err != nil {
+		t.Fatal(err)
+	}
 	h := handler{Dependencies: feature.Dependencies{Store: store, BotID: "bot"}}
 	h.Config.TicketTranscriptsEnabled = true
 	s, err := discordgo.New("Bot fixture")
@@ -61,10 +64,10 @@ func TestRepostTicketPanelPreservesOmittedSettings(t *testing.T) {
 		options []*discordgo.ApplicationCommandInteractionDataOption
 		want    storage.TicketConfig
 	}{
-		{nil, storage.TicketConfig{Category: "legacy-category", SupportRole: "legacy-role", CategoryID: "legacy-category", SupportRoleID: "legacy-role", PanelChannelID: "panel-room", TranscriptChannelID: "private-log", ArchivePolicy: "guild", SendOwnerCopy: true, TicketCounter: 1}},
+		{nil, storage.TicketConfig{Category: "legacy-category", SupportRole: "legacy-role", CategoryID: "legacy-category", SupportRoleID: "legacy-role", PanelChannelID: "panel-room", TranscriptChannelID: "private-log", ArchivePolicy: "channel", SendOwnerCopy: true, TicketCounter: 1}},
 		{[]*discordgo.ApplicationCommandInteractionDataOption{
 			{Name: "category", Type: discordgo.ApplicationCommandOptionChannel, Value: "new-category"},
-		}, storage.TicketConfig{Category: "new-category", SupportRole: "legacy-role", CategoryID: "new-category", SupportRoleID: "legacy-role", PanelChannelID: "panel-room", TranscriptChannelID: "private-log", ArchivePolicy: "guild", SendOwnerCopy: true, TicketCounter: 1}},
+		}, storage.TicketConfig{Category: "new-category", SupportRole: "legacy-role", CategoryID: "new-category", SupportRoleID: "legacy-role", PanelChannelID: "panel-room", TranscriptChannelID: "private-log", ArchivePolicy: "channel", SendOwnerCopy: true, TicketCounter: 1}},
 	} {
 		i.Data = discordgo.ApplicationCommandInteractionData{Options: tc.options}
 		if _, err := h.executeCommand(ctx, s, i); err != nil {

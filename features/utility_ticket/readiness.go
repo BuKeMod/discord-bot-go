@@ -23,20 +23,33 @@ func (h *handler) closeReport(ctx context.Context, s *discordgo.Session, g strin
 	if !m["tickets"] {
 		return false, feature.HealthReport{State: "warning", Detail: "เปิดระบบรับเรื่องก่อน"}
 	}
-	if m["ticket_no_archive"] == m["ticket_transcripts"] {
-		return false, feature.HealthReport{State: "warning", Detail: "เลือกวิธีปิดคำขอในเมนูทีมและวิธีปิด"}
+	if c.ArchivePolicy == "unconfigured" || c.ArchivePolicy == "" {
+		return false, feature.HealthReport{State: "warning", Detail: "เลือกวิธีปิดคำขอก่อนเปิดรับเรื่อง"}
 	}
-	if m["ticket_no_archive"] {
+	allowed, policyErr := h.Store.ArchivePolicyAllowed(ctx, g, c.ArchivePolicy)
+	if policyErr != nil {
+		return false, feature.HealthReport{State: "Unknown", Detail: "ตรวจนโยบายเก็บประวัติไม่ได้"}
+	}
+	if !allowed {
+		return false, feature.HealthReport{State: "warning", Detail: "วิธีปิดที่เลือกถูกจำกัดโดยเจ้าของบอต กรุณาเลือกวิธีที่อนุญาต"}
+	}
+	switch c.ArchivePolicy {
+	case "no_archive":
 		return true, feature.HealthReport{}
+	case "dm":
+		if !h.Config.HasMessageContent() {
+			return false, feature.HealthReport{State: "Missing Permissions", Detail: missingContentIntent}
+		}
+		return false, feature.HealthReport{}
+	case "channel":
+	default:
+		return false, feature.HealthReport{State: "warning", Detail: "เลือกวิธีปิดคำขอใหม่"}
 	}
 	if !h.Config.HasMessageContent() {
 		return false, feature.HealthReport{State: "Missing Permissions", Detail: missingContentIntent}
 	}
 	target := c.TranscriptChannelID
 	if target == "" {
-		if c.ArchivePolicy == "dm" || c.ArchivePolicy == "legacy_dm" {
-			return false, feature.HealthReport{}
-		}
 		return false, feature.HealthReport{State: "warning", Detail: "เลือกห้องส่วนตัวสำหรับเก็บบทสนทนา"}
 	}
 	if s == nil {

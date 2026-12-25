@@ -2,9 +2,12 @@ package utility_ticket
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"personal-discord-bot/internal/feature"
@@ -13,13 +16,51 @@ import (
 
 type handler struct {
 	feature.Dependencies
-	active           sync.Map
-	creating         sync.Map
-	configuring      sync.Map
-	workers          sync.WaitGroup
-	lifecycle        context.Context
-	archiveSlotsOnce sync.Once
-	archiveSlots     chan struct{}
+	active                 sync.Map
+	creating               sync.Map
+	configuring            sync.Map
+	workers                sync.WaitGroup
+	noArchiveConfirmations sync.Map
+	lifecycle              context.Context
+	archiveSlotsOnce       sync.Once
+	archiveSlots           chan struct{}
+}
+
+type noArchiveConfirmation struct {
+	guild, channel, actor string
+	expires               time.Time
+}
+
+func (h *handler) issueNoArchiveConfirmation(i *discordgo.InteractionCreate) string {
+	if i == nil || i.Member == nil || i.Member.User == nil || i.GuildID == "" || i.ChannelID == "" {
+		return ""
+	}
+	var nonce [12]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return ""
+	}
+	token := hex.EncodeToString(nonce[:])
+	now := time.Now()
+	h.noArchiveConfirmations.Range(func(key, value any) bool {
+		if pending, ok := value.(noArchiveConfirmation); ok && now.After(pending.expires) {
+			h.noArchiveConfirmations.Delete(key)
+		}
+		return true
+	})
+	h.noArchiveConfirmations.Store(token, noArchiveConfirmation{guild: i.GuildID, channel: i.ChannelID, actor: i.Member.User.ID, expires: now.Add(2 * time.Minute)})
+	return token
+}
+
+func (h *handler) consumeNoArchiveConfirmation(i *discordgo.InteractionCreate, token string) bool {
+	if token == "" || i == nil || i.Member == nil || i.Member.User == nil {
+		return false
+	}
+	value, ok := h.noArchiveConfirmations.LoadAndDelete(token)
+	if !ok {
+		return false
+	}
+	pending, ok := value.(noArchiveConfirmation)
+	return ok && time.Now().Before(pending.expires) && pending.guild == i.GuildID && pending.channel == i.ChannelID && pending.actor == i.Member.User.ID
 }
 
 func New(d feature.Dependencies) feature.Module {
@@ -211,6 +252,17 @@ func (h *handler) executeCommand(ctx context.Context, s *discordgo.Session, i *d
 
 func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) (bool, error) {
 	customID := i.MessageComponentData().CustomID
+	if token, ok := strings.CutPrefix(customID, "ticket_close_no_archive:"); ok {
+		if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseDeferredMessageUpdate}); err != nil {
+			return true, err
+		}
+		if err := h.deleteWithoutArchive(ctx, s, i, token); err != nil {
+			msg := "ยืนยันลบห้องไม่สำเร็จ กรุณาเริ่มคำขอปิดใหม่และตรวจนโยบายอีกครั้ง"
+			_, err = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Content: &msg, Components: &[]discordgo.MessageComponent{}, Embeds: &[]*discordgo.MessageEmbed{}})
+			return true, err
+		}
+		return true, nil
+	}
 	if digest, ok := strings.CutPrefix(customID, "ticket_delete_archived:"); ok {
 		if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseDeferredMessageUpdate}); err != nil {
 			return true, err
@@ -250,7 +302,11 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 		confirmID := "ticket_close_confirm"
 		description := "ระบบจะเก็บห้องไว้หลังบันทึกประวัติ ยืนยันปิดคำขอนี้หรือไม่?"
 		if remove {
-			confirmID = "ticket_close_no_archive"
+			token := h.issueNoArchiveConfirmation(i)
+			if token == "" {
+				return true, ticketResult(s, i, "ยืนยันการปิดคำขอ", "สร้างคำยืนยันไม่ได้ กรุณาลองอีกครั้ง")
+			}
+			confirmID = "ticket_close_no_archive:" + token
 			description = "ห้องนี้จะถูกลบถาวรโดยไม่บันทึกประวัติ ยืนยันลบห้องหรือไม่?"
 		}
 		label := "ยืนยันปิดคำขอ"
@@ -275,16 +331,6 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 		})
 		return true, nil
 
-	case "ticket_close_no_archive":
-		if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseDeferredMessageUpdate}); err != nil {
-			return true, err
-		}
-		if err := h.deleteWithoutArchive(ctx, s, i); err != nil {
-			msg := "ยังลบห้องไม่ได้ กรุณาแจ้งผู้ดูแลให้ตรวจวิธีปิดคำขอและสิทธิ์ของบอต"
-			_, err = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Content: &msg, Components: &[]discordgo.MessageComponent{}, Embeds: &[]*discordgo.MessageEmbed{}})
-			return true, err
-		}
-		return true, nil
 	case "ticket_close_confirm":
 		if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseDeferredMessageUpdate}); err != nil {
 			return true, err

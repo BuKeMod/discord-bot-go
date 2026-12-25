@@ -195,6 +195,21 @@ type ownerToggle struct {
 	Restriction            storage.GroupRestriction
 }
 
+func ownerRestrictionOptions(registry *feature.Registry) []ownerToggle {
+	var options []ownerToggle
+	for _, group := range guildsettings.ModuleOptions(registry) {
+		options = append(options, ownerToggle{Key: group.Key, Name: group.Name, Description: group.Description})
+		if group.Key == "tickets" {
+			options = append(options,
+				ownerToggle{Key: storage.TicketArchiveChannelRestriction, Name: "Ticket · เก็บประวัติในห้องส่วนตัว", Description: "จำกัดการปิด Ticket ที่ส่งประวัติไปยังห้องส่วนตัว"},
+				ownerToggle{Key: storage.TicketArchiveDMRestriction, Name: "Ticket · ส่งประวัติทาง DM", Description: "จำกัดทั้งประวัติหลักและสำเนาที่ส่งถึงผู้เปิด Ticket ทาง DM"},
+				ownerToggle{Key: storage.TicketArchiveNoArchiveRestriction, Name: "Ticket · ลบโดยไม่เก็บประวัติ", Description: "จำกัดการปิด Ticket ที่ลบห้องโดยไม่ส่งประวัติ"},
+			)
+		}
+	}
+	return options
+}
+
 func (s *Server) owner(w http.ResponseWriter, r *http.Request, session loginSession) {
 	guild := r.URL.Query().Get("guild")
 	if guild != "" && !config.Snowflake(guild) {
@@ -204,8 +219,9 @@ func (s *Server) owner(w http.ResponseWriter, r *http.Request, session loginSess
 	var groups []ownerToggle
 	if guild != "" {
 		restrictions := s.store.GuildGroupRestrictions(guild)
-		for _, group := range guildsettings.ModuleOptions(s.registry) {
-			groups = append(groups, ownerToggle{Key: group.Key, Name: group.Name, Description: group.Description, Restriction: restrictions[group.Key]})
+		groups = ownerRestrictionOptions(s.registry)
+		for i := range groups {
+			groups[i].Restriction = restrictions[groups[i].Key]
 		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -225,7 +241,7 @@ func (s *Server) setOwnerRestriction(w http.ResponseWriter, r *http.Request, ses
 		return
 	}
 	valid := false
-	for _, option := range guildsettings.ModuleOptions(s.registry) {
+	for _, option := range ownerRestrictionOptions(s.registry) {
 		if option.Key == group {
 			valid = true
 			break

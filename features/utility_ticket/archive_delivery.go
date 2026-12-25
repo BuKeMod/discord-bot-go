@@ -15,6 +15,12 @@ import (
 )
 
 func (h *handler) sendArchivePart(ctx context.Context, s *discordgo.Session, ticket *storage.TicketInfo, target, revision string, dm bool, parts [][]byte, part int) error {
+	if dm {
+		allowed, err := h.Store.ArchivePolicyAllowed(ctx, ticket.Guild, "dm")
+		if err != nil || !allowed {
+			return errors.New("DM archive restricted by owner")
+		}
+	}
 	hash := sha256.Sum256(fmt.Appendf(nil, "%s:%s:%s:%d", ticket.ChannelID, target, revision, part))
 	key := fmt.Sprintf("%x", hash[:12])
 	content := fmt.Sprintf("ประวัติ Ticket #%04d (%d/%d) · `%s`", ticket.TicketNum, part+1, len(parts), key)

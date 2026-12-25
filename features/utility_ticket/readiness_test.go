@@ -52,6 +52,9 @@ func TestArchiveReadinessDistinguishesUnknownSetupAndPermissions(t *testing.T) {
 
 func TestMissingPolicyBlocksConfirmationAndNewRequests(t *testing.T) {
 	h, s, _ := ticketFixture(t, &ticketDiscord{})
+	if _, err := h.Store.SQL().Exec("UPDATE ticket_config SET archive_policy='unconfigured' WHERE guild='g'"); err != nil {
+		t.Fatal(err)
+	}
 	if err := h.Store.SetModuleEnabled(t.Context(), "g", "ticket_transcripts", false); err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +89,9 @@ func TestMissingPolicyBlocksConfirmationAndNewRequests(t *testing.T) {
 
 func TestAdminCannotPostBeforeChoosingPolicy(t *testing.T) {
 	h, s, _ := ticketFixture(t, &ticketDiscord{})
+	if _, err := h.Store.SQL().Exec("UPDATE ticket_config SET archive_policy='unconfigured' WHERE guild='g'"); err != nil {
+		t.Fatal(err)
+	}
 	if err := h.Store.SetModuleEnabled(t.Context(), "g", "ticket_transcripts", false); err != nil {
 		t.Fatal(err)
 	}

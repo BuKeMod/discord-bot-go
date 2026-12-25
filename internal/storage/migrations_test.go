@@ -57,7 +57,7 @@ func TestOpenRejectsIncompatibleDatabaseBeforeWriting(t *testing.T) {
 		"legacy unversioned": "CREATE TABLE old(data)",
 		"legacy collision":   "PRAGMA user_version=1; CREATE TABLE guild_modules(data)",
 		"core":               history + "INSERT INTO schema_migrations VALUES('core',3)",
-		"ticket":             history + "INSERT INTO schema_migrations VALUES('ticket',1),('ticket',2)",
+		"ticket":             history + "INSERT INTO schema_migrations VALUES('ticket',1),('ticket',2),('ticket',3)",
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "bot.db")

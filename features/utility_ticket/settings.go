@@ -32,7 +32,13 @@ func (h *handler) Render(ctx context.Context, s *discordgo.Session, i *discordgo
 	if err != nil {
 		return err
 	}
-	desc := fmt.Sprintf("**%s**\nผู้รับเรื่อง · %s\nห้องขอความช่วยเหลือ · %s\nหมวดห้องสนทนา · %s\nเก็บบทสนทนา · %s\nบันทึกการเปิดและปิด · %s\nเลือกห้องด้านล่างเพื่อบันทึกทีละรายการ การเลือกห้องยังไม่ส่งปุ่มให้สมาชิก", policyLabel(modes), role, featureutil.ChannelLabel(cfg.PanelChannelID), featureutil.ChannelLabel(cfg.CategoryID), featureutil.ChannelLabel(cfg.TranscriptChannelID), featureutil.ChannelLabel(cfg.LogChannelID))
+	desc := fmt.Sprintf("**%s**\nผู้รับเรื่อง · %s\nห้องขอความช่วยเหลือ · %s\nหมวดห้องสนทนา · %s\nเก็บบทสนทนา · %s\nบันทึกการเปิดและปิด · %s\nเลือกห้องด้านล่างเพื่อบันทึกทีละรายการ การเลือกห้องยังไม่ส่งปุ่มให้สมาชิก", archivePolicyLabel(cfg.ArchivePolicy), role, featureutil.ChannelLabel(cfg.PanelChannelID), featureutil.ChannelLabel(cfg.CategoryID), featureutil.ChannelLabel(cfg.TranscriptChannelID), featureutil.ChannelLabel(cfg.LogChannelID))
+	if cfg.ArchivePolicy == "channel" || cfg.ArchivePolicy == "dm" || cfg.ArchivePolicy == "no_archive" {
+		allowed, policyErr := h.Store.ArchivePolicyAllowed(ctx, i.GuildID, cfg.ArchivePolicy)
+		if policyErr != nil || !allowed {
+			desc += "\nวิธีปิดที่บันทึกไว้ถูกจำกัดโดยเจ้าของบอต · เลือกวิธีที่อนุญาตก่อนปิดคำขอ"
+		}
+	}
 	if cfg.SendOwnerCopy {
 		desc += "\nส่งสำเนาให้ผู้เปิดคำขอเมื่อเก็บประวัติ"
 	} else {
@@ -43,14 +49,14 @@ func (h *handler) Render(ctx context.Context, s *discordgo.Session, i *discordgo
 	}
 	return featureutil.Menu(s, i, "ตั้งค่ารับเรื่องจากสมาชิก", desc, rows...)
 }
-func policyLabel(m map[string]bool) string {
-	switch {
-	case m["ticket_no_archive"] && m["ticket_transcripts"]:
-		return "วิธีปิดขัดแย้งกัน กรุณาเลือกใหม่"
-	case m["ticket_no_archive"]:
-		return "ลบห้องถาวรเมื่อยืนยันปิด โดยไม่เก็บประวัติ"
-	case m["ticket_transcripts"]:
-		return "เก็บประวัติก่อนปิดและเก็บห้องเดิมไว้"
+func archivePolicyLabel(policy string) string {
+	switch policy {
+	case "channel":
+		return "เก็บประวัติในห้องส่วนตัวก่อนปิด"
+	case "dm":
+		return "ส่งประวัติให้เจ้าของ Ticket ทาง DM ก่อนปิด"
+	case "no_archive":
+		return "ลบห้องโดยไม่เก็บประวัติ (ต้องยืนยันทุกครั้ง)"
 	default:
 		return "ยังไม่ได้เลือกวิธีปิดคำขอ"
 	}
@@ -87,10 +93,34 @@ func (h *handler) Handle(ctx context.Context, s *discordgo.Session, i *discordgo
 		if cfg.SendOwnerCopy {
 			copyID, label = "settings:ticket:copy_off", "หยุดส่งสำเนาให้ผู้ขอ"
 		}
-		return featureutil.Menu(s, i, "ใครรับเรื่อง และเมื่อปิดจะทำอย่างไร?", "หากไม่เลือกยศ ผู้ดูแลเซิร์ฟเวอร์จะรับเรื่องเอง เลือกเก็บประวัติเพื่อบันทึกบทสนทนาและเก็บห้องเดิมไว้",
-			featureutil.Row(discordgo.SelectMenu{MenuType: discordgo.RoleSelectMenu, CustomID: "settings:ticket:role", Placeholder: "เพิ่มยศทีมช่วยเหลือ", MinValues: intP(1), MaxValues: 1}),
-			featureutil.Row(featureutil.Button("settings:ticket:archive", "เก็บประวัติก่อนปิด"), featureutil.Button("settings:ticket:no_archive", "ลบโดยไม่เก็บประวัติ…")),
-			featureutil.Row(featureutil.Button(copyID, label), back))
+		channelAllowed, channelErr := h.Store.ArchivePolicyAllowed(ctx, i.GuildID, "channel")
+		dmAllowed, dmErr := h.Store.ArchivePolicyAllowed(ctx, i.GuildID, "dm")
+		noArchiveAllowed, noArchiveErr := h.Store.ArchivePolicyAllowed(ctx, i.GuildID, "no_archive")
+		description := "นโยบายปัจจุบัน · " + archivePolicyLabel(cfg.ArchivePolicy) + "\nผู้ดูแลเซิร์ฟเวอร์จะรับเรื่องเองหากไม่เลือกยศ"
+		if channelErr != nil || !channelAllowed {
+			description += "\nRestricted · เก็บในห้องส่วนตัว"
+		}
+		if dmErr != nil || !dmAllowed {
+			description += "\nRestricted · ส่ง DM (รวมถึงสำเนาเจ้าของ Ticket)"
+		}
+		if noArchiveErr != nil || !noArchiveAllowed {
+			description += "\nRestricted · ลบโดยไม่เก็บประวัติ"
+		}
+		modeRows := []discordgo.MessageComponent{}
+		if channelErr == nil && channelAllowed {
+			modeRows = append(modeRows, featureutil.Row(featureutil.Button("settings:ticket:policy_channel", "เก็บในห้องส่วนตัว")))
+		}
+		if dmErr == nil && dmAllowed {
+			modeRows = append(modeRows, featureutil.Row(featureutil.Button("settings:ticket:policy_dm", "ส่ง DM ให้เจ้าของ")))
+		}
+		if noArchiveErr == nil && noArchiveAllowed {
+			modeRows = append(modeRows, featureutil.Row(featureutil.Button("settings:ticket:no_archive", "ลบโดยไม่เก็บประวัติ…")))
+		}
+		modeRows = append(modeRows, featureutil.Row(back))
+		rows := []discordgo.MessageComponent{featureutil.Row(discordgo.SelectMenu{MenuType: discordgo.RoleSelectMenu, CustomID: "settings:ticket:role", Placeholder: "???????????????????", MinValues: intP(1), MaxValues: 1})}
+		rows = append(rows, modeRows...)
+		rows = append(rows, featureutil.Row(featureutil.Button(copyID, label)))
+		return featureutil.Menu(s, i, "???????????? ???????????????????????", description, rows...)
 	}
 	if action == "no_archive" {
 		return featureutil.Menu(s, i, "เปลี่ยนวิธีปิดทุกคำขอ?", "เมื่อยืนยันปิด ห้องจะถูกลบถาวรและกู้บทสนทนาไม่ได้ รวมถึงคำขอที่เปิดอยู่", featureutil.Row(discordgo.Button{Style: discordgo.DangerButton, CustomID: "settings:ticket:confirm_delete_policy", Label: "ยืนยันเปลี่ยนวิธีปิด"}, back))
@@ -118,14 +148,18 @@ func (h *handler) Handle(ctx context.Context, s *discordgo.Session, i *discordgo
 	case "copy_on", "copy_off":
 		cfg.SendOwnerCopy = action == "copy_on"
 		field, value = "send_owner_copy", cfg.SendOwnerCopy
-	case "archive":
-		if err := h.Store.SetTicketPolicy(ctx, i.GuildID, true); err != nil {
+	case "archive", "policy_channel", "policy_dm":
+		policy := "channel"
+		if action == "policy_dm" {
+			policy = "dm"
+		}
+		if err := h.Store.SetTicketArchivePolicy(ctx, i.GuildID, policy); err != nil {
 			return ticketSettingsReply(s, i, "นโยบายนี้ถูกจำกัดหรือบันทึกไม่ได้")
 		}
-		cfg.ArchivePolicy = "archive"
+		cfg.ArchivePolicy = policy
 		policySaved = true
 	case "confirm_delete_policy":
-		if err := h.Store.SetTicketPolicy(ctx, i.GuildID, false); err != nil {
+		if err := h.Store.SetTicketArchivePolicy(ctx, i.GuildID, "no_archive"); err != nil {
 			return ticketSettingsReply(s, i, "นโยบายนี้ถูกจำกัดหรือบันทึกไม่ได้")
 		}
 		cfg.ArchivePolicy = "no_archive"

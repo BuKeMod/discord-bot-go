@@ -43,10 +43,10 @@
 <h1>Owner Dashboard</h1>
 <form method="get" action="/owner"><label>รหัสเซิร์ฟเวอร์ <input name="guild" value="{{.OwnerGuild}}" required pattern="[0-9]{17,20}"></label><button>โหลดเซิร์ฟเวอร์</button></form>
 {{if .OwnerGuild}}
-<h2>กลุ่มสวิตช์ของเซิร์ฟเวอร์ {{.OwnerGuild}}</h2>
+<h2>ข้อจำกัดของเซิร์ฟเวอร์ {{.OwnerGuild}}</h2>
 {{range .OwnerGroups}}
 <article><strong>{{.Name}}</strong><p>{{.Description}}</p><p>สถานะข้อจำกัด: {{if .Restriction.Direct}}จำกัดโดยเจ้าของบอท{{else if .Restriction.Inherited}}จำกัดผ่านกลุ่มหลัก{{else}}ไม่จำกัด{{end}}</p>
-<form method="post" action="/owner"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="guild" value="{{$.OwnerGuild}}"><input type="hidden" name="group" value="{{.Key}}"><input type="hidden" name="restricted" value="{{if .Restriction.Direct}}false{{else}}true{{end}}"><button>{{if .Restriction.Direct}}ยกเลิกข้อจำกัด{{else}}จำกัดกลุ่ม{{end}}</button></form></article>
+<form method="post" action="/owner"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="guild" value="{{$.OwnerGuild}}"><input type="hidden" name="group" value="{{.Key}}"><input type="hidden" name="restricted" value="{{if .Restriction.Direct}}false{{else}}true{{end}}"><button>{{if .Restriction.Direct}}ยกเลิกข้อจำกัด{{else}}จำกัด{{end}}</button></form></article>
 {{end}}
 {{end}}
 <p>คุณเข้าสู่ระบบด้วยบัญชีเจ้าของบอทแล้ว</p>

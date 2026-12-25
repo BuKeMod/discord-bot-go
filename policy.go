@@ -124,7 +124,7 @@ func knownRestrictionGroup(key string) bool {
 		return true
 	}
 	switch key {
-	case "member_logs", "message_logs", "ticket_transcripts", "ticket_no_archive":
+	case "member_logs", "message_logs", storage.TicketArchiveChannelRestriction, storage.TicketArchiveDMRestriction, storage.TicketArchiveNoArchiveRestriction:
 		return true
 	}
 	registry, err := features.New(feature.Dependencies{})

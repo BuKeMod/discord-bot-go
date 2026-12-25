@@ -88,6 +88,9 @@ INSERT INTO log_channels VALUES ('g','ticket','log');`)
 		t.Fatal(err)
 	}
 	defer store.Close()
+	if err := store.SetTicketArchivePolicy(t.Context(), "g", "channel"); err != nil {
+		t.Fatal(err)
+	}
 	d := &phase8Transport{}
 	s, err := discordgo.New("Bot fixture")
 	if err != nil {
@@ -100,7 +103,7 @@ INSERT INTO log_channels VALUES ('g','ticket','log');`)
 	if _, err := h.executeCommand(ctx, s, panel); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := store.GetTicketConfig(ctx, "g"); err != nil || got != (storage.TicketConfig{Category: "legacy-category", SupportRole: "legacy-role", CategoryID: "legacy-category", SupportRoleID: "legacy-role", PanelChannelID: "panel-room", TranscriptChannelID: "log", ArchivePolicy: "guild", SendOwnerCopy: true, TicketCounter: 7}) {
+	if got, err := store.GetTicketConfig(ctx, "g"); err != nil || got != (storage.TicketConfig{Category: "legacy-category", SupportRole: "legacy-role", CategoryID: "legacy-category", SupportRoleID: "legacy-role", PanelChannelID: "panel-room", TranscriptChannelID: "log", ArchivePolicy: "channel", SendOwnerCopy: true, TicketCounter: 7}) {
 		t.Fatalf("panel reset config: %+v, %v", got, err)
 	}
 	if room, err := store.GetActiveTicket(ctx, "g", "old-owner"); err != nil || room != "old-ticket" {
@@ -114,7 +117,7 @@ INSERT INTO log_channels VALUES ('g','ticket','log');`)
 	if room, err := store.GetActiveTicket(ctx, "g", "owner"); err != nil || room != "new-ticket" {
 		t.Fatalf("ticket did not open: %q, %v", room, err)
 	}
-	if got, err := store.GetTicketConfig(ctx, "g"); err != nil || got != (storage.TicketConfig{Category: "legacy-category", SupportRole: "legacy-role", CategoryID: "legacy-category", SupportRoleID: "legacy-role", PanelChannelID: "panel-room", TranscriptChannelID: "log", ArchivePolicy: "guild", SendOwnerCopy: true, TicketCounter: 8}) {
+	if got, err := store.GetTicketConfig(ctx, "g"); err != nil || got != (storage.TicketConfig{Category: "legacy-category", SupportRole: "legacy-role", CategoryID: "legacy-category", SupportRoleID: "legacy-role", PanelChannelID: "panel-room", TranscriptChannelID: "log", ArchivePolicy: "channel", SendOwnerCopy: true, TicketCounter: 8}) {
 		t.Fatalf("open reset legacy config/counter: %+v, %v", got, err)
 	}
 	if _, err := h.handleComponent(ctx, s, click("review", "new-ticket", "owner", "ticket_close")); err != nil {
@@ -154,7 +157,7 @@ INSERT INTO log_channels VALUES ('g','ticket','log');`)
 	if got, err := reopened.GetTicket(ctx, "old-ticket"); err != nil || got == nil || got.Status != "open" {
 		t.Fatalf("legacy ticket changed: %+v, %v", got, err)
 	}
-	if cfg, err := reopened.GetTicketConfig(ctx, "g"); err != nil || cfg != (storage.TicketConfig{Category: "legacy-category", SupportRole: "legacy-role", CategoryID: "legacy-category", SupportRoleID: "legacy-role", PanelChannelID: "panel-room", TranscriptChannelID: "log", ArchivePolicy: "guild", SendOwnerCopy: true, TicketCounter: 8}) {
+	if cfg, err := reopened.GetTicketConfig(ctx, "g"); err != nil || cfg != (storage.TicketConfig{Category: "legacy-category", SupportRole: "legacy-role", CategoryID: "legacy-category", SupportRoleID: "legacy-role", PanelChannelID: "panel-room", TranscriptChannelID: "log", ArchivePolicy: "channel", SendOwnerCopy: true, TicketCounter: 8}) {
 		t.Fatalf("persisted config: %+v, %v", cfg, err)
 	}
 }
