@@ -1,0 +1,87 @@
+package storage
+
+import (
+	"fmt"
+	"os"
+	"strings"
+)
+
+const BaselineGeneration = 1
+
+// DatabaseStatus checks baseline compatibility in one read-only snapshot.
+// supported includes core and installed feature IDs, regardless of guild toggles.
+func DatabaseStatus(path string, supported map[string]int64) (string, error) {
+	if _, err := os.Stat(path); err != nil {
+		return "", err
+	}
+	db, err := openReadOnly(path)
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	tx, err := db.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var version int
+	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return "", err
+	}
+	var objects int
+	var history bool
+	if err := tx.QueryRow(`SELECT count(*), count(*) FILTER (WHERE type='table' AND name='schema_migrations') > 0 FROM sqlite_schema`).Scan(&objects, &history); err != nil {
+		return "", err
+	}
+	if version == 0 && objects == 0 {
+		return "empty", nil
+	}
+	const recovery = "upgrade the bot or restore a compatible bot and verified snapshot together"
+	if history && version > BaselineGeneration {
+		return "", fmt.Errorf("newer baseline (user_version=%d, supported=%d): %s", version, BaselineGeneration, recovery)
+	}
+	if !history || version != BaselineGeneration {
+		return "", fmt.Errorf("legacy or incompatible database (user_version=%d, supported=%d): use backup -db PATH -out NEW_PATH and verify the copy before starting with a new database", version, BaselineGeneration)
+	}
+	rows, err := tx.Query(`SELECT module,max(version) FROM schema_migrations GROUP BY module ORDER BY module`)
+	if err != nil {
+		return "", fmt.Errorf("invalid migration history; verify a backup: %w", err)
+	}
+	defer rows.Close()
+	var details strings.Builder
+	var core, newer bool
+	for rows.Next() {
+		var owner string
+		var recorded int64
+		if err := rows.Scan(&owner, &recorded); err != nil {
+			return "", fmt.Errorf("invalid migration history; verify a backup: %w", err)
+		}
+		if owner == "" || recorded <= 0 {
+			return "", fmt.Errorf("invalid migration history for %q recorded=%d; verify a backup", owner, recorded)
+		}
+		if owner == "core" {
+			core = true
+		}
+		fmt.Fprintf(&details, "\n%q recorded=%d", owner, recorded)
+		limit, installed := supported[owner]
+		if !installed {
+			details.WriteString(" (warning: not installed)")
+			continue
+		}
+		fmt.Fprintf(&details, " supported=%d", limit)
+		if recorded > limit {
+			newer = true
+			details.WriteString(" (newer)")
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	if !core {
+		return "", fmt.Errorf("missing core history; verify a backup before proceeding%s", details.String())
+	}
+	if newer {
+		return "", fmt.Errorf("newer database (user_version=%d): %s%s", version, recovery, details.String())
+	}
+	return fmt.Sprintf("supported (user_version=%d)%s", version, details.String()), nil
+}

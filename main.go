@@ -29,6 +29,9 @@ func run(ctx context.Context, args []string) error {
 }
 
 func runWithConsole(ctx context.Context, args []string, tty bool, read func(context.Context, bool) (string, error)) error {
+	if len(args) > 0 && args[0] == "status" {
+		return databaseStatus(args[1:], os.Stdout)
+	}
 	if len(args) > 0 && (args[0] == "backup" || args[0] == "restore") {
 		if err := databaseMaintenance(args); err != nil {
 			return err
@@ -38,6 +41,7 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	}
 	flags := flag.NewFlagSet("discord-bot", flag.ContinueOnError)
 	flags.Usage = func() {
+		fmt.Fprintln(flags.Output(), "discord-bot status -db PATH")
 		fmt.Fprintln(flags.Output(), "discord-bot [--data-dir PATH] [options]\ndiscord-bot update [BINARY SHA256SUMS]\ndiscord-bot rollback --yes\ndiscord-bot backup -db PATH -out PATH\ndiscord-bot restore -from PATH -out PATH")
 		flags.PrintDefaults()
 	}
