@@ -2,6 +2,9 @@
 
 from graphlib import TopologicalSorter
 from pathlib import Path
+from shutil import which
+import subprocess
+from tempfile import TemporaryDirectory
 import unittest
 
 import yaml
@@ -46,9 +49,21 @@ class ReleaseGates(unittest.TestCase):
         for command in ("go vet ./...", "go run ./cmd/featuregen -check",
                         "go test -count=1 ./...", "go test -race ./..."):
             self.assertIn(command, commands)
-        self.assertTrue(any("gofmt -l ." in cmd for cmd in commands))
         self.assertIn("${{ matrix.command }}", [step.get("run") for step in checks["steps"]])
         self.assertFalse(any(step.get("continue-on-error") for step in checks["steps"]))
+
+    def test_format_gate(self):
+        rows = jobs["checks"]["strategy"]["matrix"]["include"]
+        command = next(row["command"] for row in rows if row["name"] == "Format")
+        with TemporaryDirectory() as directory:
+            for source, valid in (("package sample\n", True),
+                                  ("package  sample\n", False),
+                                  ("package\n", False)):
+                with self.subTest(source=source):
+                    (Path(directory) / "sample.go").write_bytes(source.encode())
+                    result = subprocess.run([which("bash"), "-e", "-c", command],
+                                            cwd=directory, capture_output=True)
+                    self.assertEqual(result.returncode == 0, valid, result)
 
     def test_failed_job_blocks_draft_on_version_tag(self):
         for failed in ("checks", "verify", "attest"):
