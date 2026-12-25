@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -32,7 +34,7 @@ func legacyResetFixture(t *testing.T) (string, string) {
 
 func requireLegacyMessage(t *testing.T, path string) {
 	t.Helper()
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open("sqlite", "file:"+url.PathEscape(filepath.ToSlash(path))+"?mode=ro")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,8 +45,33 @@ func requireLegacyMessage(t *testing.T, path string) {
 	}
 }
 
+func TestResetRejectsAmbiguousSource(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows normalizes .. before resolving directory links")
+	}
+	first, backup := legacyResetFixture(t)
+	second, _ := legacyResetFixture(t)
+	child := filepath.Join(filepath.Dir(second), "child")
+	if err := os.Mkdir(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(filepath.Dir(first), "link")
+	if err := os.Symlink(child, link); err != nil {
+		t.Fatal(err)
+	}
+	path := link + "/../legacy.db"
+	if err := launch(t.Context(), []string{"reset", "-db", path, "-backup", backup, "-confirm", "RESET"}); err == nil {
+		t.Error("reset accepted an ambiguous source")
+	}
+	requireLegacyMessage(t, first)
+	requireLegacyMessage(t, second)
+}
+
 func TestResetVerifiedRecovery(t *testing.T) {
 	path, backup := legacyResetFixture(t)
+	if runtime.GOOS != "windows" {
+		backup = path + "?before"
+	}
 	if err := launch(t.Context(), []string{"status", "-db", path}); err == nil || !strings.Contains(err.Error(), "legacy") {
 		t.Fatalf("expected legacy status, got %v", err)
 	}

@@ -23,7 +23,7 @@ func BackupDatabase(dbPath, outPath string) error {
 	if err := validateBackupPaths(dbPath, outPath); err != nil {
 		return err
 	}
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := openDatabaseFile(dbPath, "rw")
 	if err != nil {
 		return err
 	}
@@ -193,11 +193,26 @@ func requireUnusedDatabasePath(path string) error {
 }
 
 func openReadOnly(path string) (*sql.DB, error) {
+	return openDatabaseFile(path, "ro")
+}
+
+func openDatabaseFile(path, mode string) (*sql.DB, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
-	dsn := "file:" + url.PathEscape(filepath.ToSlash(abs)) + "?mode=ro"
+	// A lexical clean of link/../file can select a different database on Unix.
+	if strings.Contains(filepath.ToSlash(path), "../") && filepath.Clean(path) != path {
+		original, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		target, err := os.Stat(abs)
+		if err != nil || !os.SameFile(original, target) {
+			return nil, fmt.Errorf("ambiguous database path %q", path)
+		}
+	}
+	dsn := "file:" + url.PathEscape(filepath.ToSlash(abs)) + "?mode=" + mode
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err

@@ -2,11 +2,8 @@ package storage
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
-	"net/url"
-	"path/filepath"
 
 	"modernc.org/sqlite"
 )
@@ -20,11 +17,7 @@ func ResetDatabase(ctx context.Context, path, backup, confirmation string) error
 	if err := validateBackupPaths(path, backup); err != nil {
 		return err
 	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return err
-	}
-	db, err := sql.Open("sqlite", "file:"+url.PathEscape(filepath.ToSlash(abs))+"?mode=rw")
+	db, err := openDatabaseFile(path, "rw")
 	if err != nil {
 		return err
 	}
