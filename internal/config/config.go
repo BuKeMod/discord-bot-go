@@ -33,12 +33,6 @@ var ErrCredentials = errors.New("ต้องระบุ DISCORD_TOKEN ใน e
 var retiredGuildKeys = []string{"DISCORD_GUILD_ID", "MULTI_GUILD", "BOT_ALLOWED_GUILDS"}
 
 func Load() (Config, error) {
-	return load()
-}
-
-// LoadWithGroups validates owner restrictions against the runtime feature catalog.
-func LoadWithGroups(groups []string) (Config, error) { return load(groups...) }
-func load(groups ...string) (Config, error) {
 	values, err := readOptional(".env")
 	if err != nil {
 		return Config{}, err
@@ -75,7 +69,7 @@ func load(groups ...string) (Config, error) {
 	if err := validateRetiredGuildEnvironment(); err != nil {
 		return Config{}, err
 	}
-	c, err := parseScope(lookup, groups...)
+	c, err := parseScope(lookup)
 	c.Warnings = fileWarnings(values)
 	return c, err
 }
@@ -91,14 +85,6 @@ func readOptional(path string) (map[string]string, error) {
 	return values, nil
 }
 
-// LoadFile validates the supplied file independently of the process environment.
-func LoadFile(path string) (Config, error) {
-	return loadFile(path)
-}
-func LoadFileWithGroups(path string, groups []string) (Config, error) {
-	return loadFile(path, groups...)
-}
-
 // RejectDeniedModuleSource prevents interactive setup from prompting or saving while the retired source remains.
 func RejectDeniedModuleSource(path string) error {
 	if _, ok := os.LookupEnv("BOT_DENIED_MODULES"); ok {
@@ -111,7 +97,8 @@ func RejectDeniedModuleSource(path string) error {
 	return validateDeniedModules(values)
 }
 
-func loadFile(path string, groups ...string) (Config, error) {
+// LoadFile uses values from the supplied file and rejects retired process keys.
+func LoadFile(path string) (Config, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("read configuration file %s: %w", path, err)
@@ -136,7 +123,7 @@ func loadFile(path string, groups ...string) (Config, error) {
 	if err := validateRetiredGuildEnvironment(); err != nil {
 		return Config{}, err
 	}
-	c, err := parseFileValues(values, groups...)
+	c, err := parseFileValues(values)
 	c.Warnings = fileWarnings(values)
 	return c, err
 }
@@ -212,16 +199,16 @@ func retiredGuildKeyError(key string) error {
 	return fmt.Errorf("%s is no longer supported; remove it from the environment and selected .env file. The bot now serves every guild invited with DISCORD_TOKEN", key)
 }
 
-func parseFileValues(values map[string]string, groups ...string) (Config, error) {
+func parseFileValues(values map[string]string) (Config, error) {
 	if err := validateRetiredGuildKeys(values); err != nil {
 		return Config{}, err
 	}
 	if err := validateDeniedModules(values); err != nil {
 		return Config{}, err
 	}
-	return parseScope(func(name string) string { return values[name] }, groups...)
+	return parseScope(func(name string) string { return values[name] })
 }
-func parseScope(getenv func(string) string, groups ...string) (Config, error) {
+func parseScope(getenv func(string) string) (Config, error) {
 	c := Config{Token: strings.TrimSpace(getenv("DISCORD_TOKEN")), DBPath: getenv("DB_PATH")}
 	var err error
 	if c.Token == "" {

@@ -147,6 +147,6 @@ discord-bot --data-dir PATH policy list -db data/bot.db
 
 Check that every source entry appears as `restricted=true` under Active SQLite restrictions, and that its history shows the expected actor, Guild, group, and `new=true`. Active restrictions are listed independently from the 100 most recent audit events. Run the set command again if needed; matching state is verified without creating a duplicate history row.
 
-After checking every entry, remove `BOT_DENIED_MODULES` from both the process environment and the selected configuration file, then start the bot. Keep the database with the application and configuration during upgrade or rollback. Owner Dashboard history reads from this database and remains available when `BOT_OWNER_ID` is unset; in that state owner requests are denied while stored restrictions continue to apply.
+After checking every entry, remove `BOT_DENIED_MODULES` from both the process environment and the selected configuration file, then start the bot. Keep the database with the application and configuration during upgrade or rollback. Audit history remains stored while `BOT_OWNER_ID` is unset; owner requests are denied and stored restrictions continue to apply. Configure `BOT_OWNER_ID` again to view the history in the Owner Dashboard.
 
 The historical `member_logs`, `message_logs`, `ticket_transcripts`, and `ticket_no_archive` group keys remain valid during this transition. `logs` restrictions cover the first two keys; `tickets` restrictions cover the latter two.

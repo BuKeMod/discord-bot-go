@@ -119,12 +119,12 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	if *wizard {
 		c, save, err = setup(ctx, read)
 	} else if *envFile == "" {
-		c, err = config.LoadWithGroups(configuredFeatureGroups())
+		c, err = config.Load()
 		if errors.Is(err, config.ErrCredentials) && canSetup && *syncCommands {
 			c, save, err = setup(ctx, read)
 		}
 	} else {
-		c, err = config.LoadFileWithGroups(*envFile, configuredFeatureGroups())
+		c, err = config.LoadFile(*envFile)
 	}
 	for _, name := range c.Warnings {
 		slog.Warn("ไม่รู้จักชื่อ ENV ตรวจการสะกด", "name", name)
@@ -271,7 +271,6 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 		return err
 	}
 	defer store.Close()
-	configureGuilds(store, c)
 	c = runtimeConfig(ctx, s, c)
 	registry, err := features.New(feature.Dependencies{Config: c, Store: store, BotID: me.ID})
 	if err != nil {
@@ -426,24 +425,6 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	return s.Close()
 }
 
-func configuredFeatureGroups() []string {
-	r, err := features.New(feature.Dependencies{})
-	if err != nil {
-		return nil
-	}
-	seen := map[string]bool{}
-	for _, m := range r.Catalog() {
-		if m.Group != "" && !m.AlwaysEnabled {
-			seen[m.Group] = true
-		}
-	}
-	groups := make([]string, 0, len(seen))
-	for key := range seen {
-		groups = append(groups, key)
-	}
-	return groups
-}
-
 func notifyReady() error {
 	socket := os.Getenv("NOTIFY_SOCKET")
 	if socket == "" {
@@ -472,11 +453,6 @@ func main() {
 		}
 		os.Exit(1)
 	}
-}
-
-// Apply owner limits before starting any feature, including recovery workers.
-func configureGuilds(store *storage.Store, c config.Config) {
-	store.ConfigureGuilds(nil, nil, nil)
 }
 
 // Discord application flags describe available gateway capabilities. They
