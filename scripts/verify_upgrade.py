@@ -1,5 +1,8 @@
 """Reject legacy databases and verify a fresh baseline using the native package."""
+import hashlib
+import json
 import os
+from contextlib import closing
 from pathlib import Path
 import shutil
 import sqlite3
@@ -20,6 +23,92 @@ def run(*args, cwd=ROOT):
 def require(ok, msg):
     if not ok:
         raise ValueError(msg)
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def rehearse(candidate, root):
+    root.mkdir()
+    bot = root / candidate.name
+    shutil.copy2(candidate, bot)
+    config = root / ".env"
+    config.write_bytes(b"DISCORD_TOKEN=fixture\n")
+    db = root / "data/bot.db"
+    probe = [bot, "-check", "-env-file", config, "-probe-db", db]
+    run(*probe, cwd=root)
+    with closing(sqlite3.connect(db)) as conn, conn:
+        for i, guild in enumerate(("a", "b"), 1):
+            conn.execute("INSERT INTO tickets VALUES(?,?,?,?,?,?)",
+                         ("room"+guild, guild, "owner", i, "open", 100))
+            conn.execute("INSERT INTO utility_parties(id,guild_id,channel_id,host_id,game,created_at,expires_at) "
+                         "VALUES(?,?,?,?,?,?,?)", (i, guild, "room"+guild, "owner", "game", 100, 200))
+            conn.execute("INSERT INTO utility_party_members VALUES(?,?,?,?)", (i, "player"+guild, "main", i))
+            conn.execute("INSERT INTO voice_activity VALUES(?,?,?,?)", (guild, "owner", i * 45, 100))
+
+    def records():
+        with closing(sqlite3.connect(db)) as conn:
+            return [conn.execute(sql).fetchall() for sql in (
+                "SELECT guild,channel_id,owner_id,status FROM tickets ORDER BY guild",
+                "SELECT guild_id,user_id FROM utility_parties JOIN utility_party_members ON id=party_id ORDER BY guild_id",
+                "SELECT guild,user,total_seconds FROM voice_activity ORDER BY guild",
+                "SELECT module,version FROM schema_migrations ORDER BY module,version")]
+
+    before = records()
+    require(all(len(rows) == 2 for rows in before[:3]), "missing guild fixtures")
+    # Build a disposable successor. Only this test build carries the next migration.
+    successor = root / "next" / candidate.name
+    successor.parent.mkdir()
+    source = ROOT / "features/voice_activity/schema/schema.go"
+    fixture = root / "schema.go"
+    original_schema = source.read_text(encoding="utf8").replace("func Steps()", "func existingSteps()")
+    fixture.write_text(original_schema + """
+func Steps() []string {
+    return append(existingSteps(),
+        `ALTER TABLE voice_activity ADD COLUMN rehearsal INTEGER DEFAULT 0;
+         UPDATE voice_activity SET total_seconds=0 WHERE EXISTS
+            (SELECT 1 FROM sqlite_schema WHERE name='rehearsal_marker');`,
+        `CREATE TABLE rehearsal_marker (id INTEGER PRIMARY KEY);`)
+}
+""", encoding="utf8")
+    overlay = root / "overlay.json"
+    overlay.write_text(json.dumps({"Replace": {str(source): str(fixture)}}), encoding="utf8")
+    run("go", "build", f"-overlay={overlay}", "-ldflags=-X main.releaseVersion=v9999.0.0",
+        "-o", successor, ".")
+    sums = root / "SHA256SUMS"
+    sums.write_text(f"{digest(successor)}  {candidate.name}\n", encoding="ascii")
+    update = [bot, "--data-dir", root, "update", successor, sums]
+    original = [digest(p) for p in (bot, config, db)]
+    run(*update, cwd=root)
+    require(digest(bot) == digest(successor), "successor not installed")
+    run(*probe, cwd=root)
+    after = records()
+    require(after[:3] == before[:3], "guild data changed during migration")
+    version = max(v for owner, v in before[3] if owner == "Voice_activity")
+    expected = before[3] + [("Voice_activity", version + n) for n in (1, 2)]
+    require(after[3] == sorted(expected), "missing next migrations")
+    config.write_bytes(b"DISCORD_TOKEN=fixture\nBOT_STATUS=changed\n")
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE voice_activity SET total_seconds=999")
+    run(bot, "--data-dir", root, "rollback", "--yes", cwd=root)
+    require([digest(p) for p in (bot, config, db)] == original, "rollback did not restore the original set")
+    run(*probe, cwd=root)
+    require(records() == before, "rollback lost data or changed migration history")
+    print("two-guild upgrade and binary/config/database rollback OK")
+
+    # Conflict in the final step, after a schema, data and history write.
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("CREATE TABLE rehearsal_marker (conflict TEXT)")
+    failed = subprocess.run([successor, *probe[1:]], cwd=root, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, timeout=60)
+    require(failed.returncode != 0 and b"rehearsal_marker" in failed.stdout,
+            f"expected migration failure: {failed.stdout!r}")
+    require(records() == before, "failed migration left data or history changes")
+    with closing(sqlite3.connect(db)) as conn:
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(voice_activity)")}
+        require("rehearsal" not in columns, "failed migration left schema changes")
+    print("failed batch rolled back data, schema and migration history")
 
 
 def verify(candidate, temp):
@@ -67,6 +156,7 @@ def verify(candidate, temp):
     conn.close()
     rejected(fresh, b"newer")
     print("v1.0.0, colliding version and newer Core rejected unchanged, baseline restart OK")
+    rehearse(candidate, temp / "rehearsal")
 
 
 if __name__ == "__main__":
