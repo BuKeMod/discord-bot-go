@@ -8,7 +8,40 @@ permissions:
   contents: read
 
 jobs:
+  checks:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Format
+            command: |
+              files=$(gofmt -l .)
+              if [[ -n "$files" ]]; then
+                printf 'Run gofmt on these files:\n%s\n' "$files"
+                exit 1
+              fi
+          - name: Vet
+            command: go vet ./...
+          - name: Feature catalog
+            command: go run ./cmd/featuregen -check
+          - name: Go tests
+            command: go test -count=1 ./...
+          - name: Race
+            command: go test -race ./...
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - run: ${{ matrix.command }}
+
   verify:
+    needs: checks
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -34,11 +67,11 @@ jobs:
             echo "source_commit=$source_commit" >> "$GITHUB_OUTPUT"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - run: go run ./cmd/featuregen -check
-      - name: Run regression tests including Ticket, Party and Voice Activity
-        run: go test -count=1 ./...
-      - run: go vet ./...
-      - run: go test -race ./...
+      - name: Simulate CI release gates
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ci-tests"
+          "$RUNNER_TEMP/ci-tests/bin/python" -m pip install PyYAML==6.0.3
+          "$RUNNER_TEMP/ci-tests/bin/python" scripts/test_ci.py -v
       - run: bash scripts/deploy_test.sh
       - run: bash scripts/get_test.sh
       - run: bash scripts/check_release_ref_test.sh

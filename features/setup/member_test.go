@@ -9,8 +9,8 @@ import (
 	choose "personal-discord-bot/features/fun_choose"
 	coin "personal-discord-bot/features/fun_coinflip"
 	roll "personal-discord-bot/features/fun_roll"
-	avatar "personal-discord-bot/features/utility_avatar"
 	"personal-discord-bot/features/ping"
+	avatar "personal-discord-bot/features/utility_avatar"
 	"personal-discord-bot/internal/feature"
 )
 

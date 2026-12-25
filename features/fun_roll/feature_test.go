@@ -31,4 +31,3 @@ func TestDiceBounds(t *testing.T) {
 		}
 	}
 }
-
