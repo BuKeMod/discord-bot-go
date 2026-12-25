@@ -1,15 +1,40 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"os"
 
 	"personal-discord-bot/features"
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/storage"
 )
+
+func databaseReset(ctx context.Context, args []string) error {
+	flags := flag.NewFlagSet("reset", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	values := make(map[string]string)
+	for _, name := range []string{"db", "backup", "confirm"} {
+		flags.Func(name, "", func(value string) error {
+			if _, ok := values[name]; ok {
+				return errors.New("duplicate flag")
+			}
+			values[name] = value
+			return nil
+		})
+	}
+	if flags.Parse(args) != nil || flags.NArg() != 0 || values["db"] == "" || values["backup"] == "" {
+		return errors.New("usage: reset -db PATH -backup NEW_PATH -confirm RESET")
+	}
+	if err := storage.ResetDatabase(ctx, values["db"], values["backup"], values["confirm"]); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stdout, "ล้างฐานข้อมูลแล้ว สำเนาที่ตรวจแล้วอยู่ที่ %s\n", values["backup"])
+	return nil
+}
 
 func databaseStatus(args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("status", flag.ContinueOnError)

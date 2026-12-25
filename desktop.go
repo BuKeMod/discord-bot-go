@@ -82,7 +82,7 @@ func launch(ctx context.Context, args []string) error {
 		return cmd.Run()
 	}
 	switch command {
-	case "status", "backup", "restore", "-version", "--version", "-health", "-help", "--help", "-h":
+	case "status", "backup", "restore", "reset", "-version", "--version", "-health", "-help", "--help", "-h":
 		return run(ctx, args)
 	}
 	if service {
