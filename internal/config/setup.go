@@ -36,8 +36,14 @@ func prepareTokenSetup(token string) (Config, func() error, error) {
 	if err := validateRetiredGuildKeys(values); err != nil {
 		return Config{}, nil, err
 	}
+	if err := validateDeniedModules(values); err != nil {
+		return Config{}, nil, err
+	}
 	if err := validateRetiredGuildEnvironment(); err != nil {
 		return Config{}, nil, err
+	}
+	if _, ok := os.LookupEnv("BOT_DENIED_MODULES"); ok {
+		return Config{}, nil, retiredDeniedModulesError()
 	}
 	values["DISCORD_TOKEN"] = token
 	remaining := tokenLine.ReplaceAllString(string(original), "")

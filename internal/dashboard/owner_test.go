@@ -139,13 +139,32 @@ func TestOwnerRestrictionRequiresOwnerAndCSRFAndAppliesToGuildSettings(t *testin
 	}
 }
 
-func TestOwnerRestrictionWritesDisabledForLegacyPolicy(t *testing.T) {
+func TestOwnerDashboardShowsRestrictionAuditOnlyToAuthorizedOwner(t *testing.T) {
 	s, _ := testServer(t)
 	s.cfg.BotConfig.BotOwnerID = userID
-	s.cfg.BotConfig.DeniedModules = map[string][]string{guildA: {"party"}}
+	store, err := storage.Open(filepath.Join(t.TempDir(), "owner-history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	store.ConfigureGuilds(nil, nil, nil)
+	s.store = store
 	post := url.Values{"csrf": {"csrf"}, "guild": {guildA}, "group": {"party"}, "restricted": {"true"}}
-	if w := request(s, "POST", "/owner", post, true); w.Code != http.StatusConflict {
-		t.Fatalf("legacy policy accepted owner write: %d", w.Code)
+	if w := request(s, "POST", "/owner", post, true); w.Code != http.StatusSeeOther {
+		t.Fatalf("set restriction: %d %s", w.Code, w.Body)
+	}
+	w := request(s, "GET", "/owner?guild="+guildA, nil, true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("owner history: %d %s", w.Code, w.Body)
+	}
+	for _, want := range []string{userID, guildA, "party", "Previous", "Allowed", "Restricted"} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("history missing %q: %s", want, w.Body)
+		}
+	}
+	s.cfg.BotConfig.BotOwnerID = guildB
+	if w := request(s, "GET", "/owner?guild="+guildA, nil, true); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), userID) {
+		t.Fatalf("non-owner saw bot restriction history: %d %s", w.Code, w.Body)
 	}
 }
 

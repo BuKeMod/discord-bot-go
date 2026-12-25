@@ -83,34 +83,6 @@ func TestGuildModuleRestrictionAndAuditCommitAtomically(t *testing.T) {
 	}
 }
 
-func TestLegacyPolicyMustPreserveExistingSQLiteRestrictions(t *testing.T) {
-	store, err := storage.Open(filepath.Join(t.TempDir(), "bot.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	ctx := context.Background()
-	if err := store.SetGuildModuleRestriction(ctx, "owner", "guild-a", "moderation", true); err != nil {
-		t.Fatal(err)
-	}
-	store.ConfigureGuilds(nil, map[string][]string{"guild-a": {"party"}}, nil)
-	if err := store.ValidateLegacyRestrictions(ctx); err == nil || !strings.Contains(err.Error(), "guild-a:moderation") {
-		t.Fatalf("unsafe legacy configuration accepted: %v", err)
-	}
-	store2, err := storage.Open(filepath.Join(t.TempDir(), "other.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store2.Close()
-	if err := store2.SetGuildModuleRestriction(ctx, "owner", "guild-a", "moderation", true); err != nil {
-		t.Fatal(err)
-	}
-	store2.ConfigureGuilds(nil, map[string][]string{"guild-a": {"moderation"}}, nil)
-	if err := store2.ValidateLegacyRestrictions(ctx); err != nil {
-		t.Fatalf("equivalent legacy restriction rejected: %v", err)
-	}
-}
-
 func TestConcurrentRestrictionAndSettingChangeSerialize(t *testing.T) {
 	store, err := storage.Open(filepath.Join(t.TempDir(), "bot.db"))
 	if err != nil {

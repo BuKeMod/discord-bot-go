@@ -125,3 +125,28 @@ $copy = Join-Path $data 'backups\before-reset.db'
 ถ้าบอททำงานโดยไม่มี `.env` ในโฟลเดอร์ อาจรับค่าจาก environment ของโปรเซสหรือ `/etc/discord-bot.env` ใน systemd ค่าหมวดหมู่ ยศทีมงาน ห้องบันทึกและหมายเลข Ticket อยู่ใน SQLite ตรวจ `db_path` ด้วย `-check` ตามวิธีเริ่มเดิมก่อนแก้ค่า การเปิดจากคนละโฟลเดอร์อาจชี้ `data/bot.db` คนละไฟล์
 
 ห้ามส่ง Bot Token, `.env`, ฐานข้อมูล หรือเนื้อหา Ticket ในรายงานปัญหา จำกัดสิทธิ์อ่านไฟล์เหล่านี้เฉพาะผู้ดูแลและบัญชีที่รันบอท
+
+
+## Retire `BOT_DENIED_MODULES` safely
+
+A normal start, explicit `-env-file` check, or interactive setup stops if `BOT_DENIED_MODULES` is present in the process environment or selected file, including an empty value. Preserve each `GUILD_ID:group` entry in SQLite before removing the old key.
+
+Stop the bot and use the same data directory and database path that the next start will use. Run one command for every prior restriction:
+
+```text
+discord-bot --data-dir PATH policy set -db data/bot.db -actor OWNER_DISCORD_ID -guild GUILD_ID -group GROUP_KEY -restricted true
+```
+
+The command opens a supported baseline SQLite database; if the named path is new, it installs a fresh baseline. The restriction and audit event commit together. It reads the effective value back and confirms the latest matching audit event. Output includes actor, UTC timestamp, Guild, group, previous result, and new result. The offline `-actor` value is supplied by the operator and is not an OAuth-authenticated identity.
+
+Inspect current active restrictions and audit history:
+
+```text
+discord-bot --data-dir PATH policy list -db data/bot.db
+```
+
+Check that every source entry appears as `restricted=true` under Active SQLite restrictions, and that its history shows the expected actor, Guild, group, and `new=true`. Active restrictions are listed independently from the 100 most recent audit events. Run the set command again if needed; matching state is verified without creating a duplicate history row.
+
+After checking every entry, remove `BOT_DENIED_MODULES` from both the process environment and the selected configuration file, then start the bot. Keep the database with the application and configuration during upgrade or rollback. Owner Dashboard history reads from this database and remains available when `BOT_OWNER_ID` is unset; in that state owner requests are denied while stored restrictions continue to apply.
+
+The historical `member_logs`, `message_logs`, `ticket_transcripts`, and `ticket_no_archive` group keys remain valid during this transition. `logs` restrictions cover the first two keys; `tickets` restrictions cover the latter two.

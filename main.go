@@ -42,10 +42,15 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 		fmt.Println("ตรวจสอบและบันทึกฐานข้อมูลเรียบร้อยแล้ว")
 		return nil
 	}
+	if len(args) > 0 && args[0] == "policy" {
+		return runPolicyCommand(ctx, args[1:], os.Stdout)
+	}
 	flags := flag.NewFlagSet("discord-bot", flag.ContinueOnError)
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), "discord-bot status -db PATH")
 		fmt.Fprintln(flags.Output(), "discord-bot reset -db PATH -backup NEW_PATH -confirm RESET")
+		fmt.Fprintln(flags.Output(), "discord-bot policy set -db PATH -actor OWNER_ID -guild GUILD_ID -group GROUP_KEY -restricted true|false")
+		fmt.Fprintln(flags.Output(), "discord-bot policy list -db PATH [-guild GUILD_ID]")
 		fmt.Fprintln(flags.Output(), "discord-bot [--data-dir PATH] [options]\ndiscord-bot update [BINARY SHA256SUMS]\ndiscord-bot rollback --yes\ndiscord-bot backup -db PATH -out PATH\ndiscord-bot restore -from PATH -out PATH")
 		flags.PrintDefaults()
 	}
@@ -102,6 +107,11 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	}
 	if *probeDB != "" && ((!*doctor && !*check) || *envFile == "") {
 		return errors.New("-probe-db requires -check or -doctor and -env-file")
+	}
+	if *wizard {
+		if err := config.RejectDeniedModuleSource(".env"); err != nil {
+			return err
+		}
 	}
 	var save func() error
 	var c config.Config
@@ -262,11 +272,6 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	}
 	defer store.Close()
 	configureGuilds(store, c)
-	if len(c.DeniedModules) != 0 {
-		if err := store.ValidateLegacyRestrictions(ctx); err != nil {
-			return err
-		}
-	}
 	c = runtimeConfig(ctx, s, c)
 	registry, err := features.New(feature.Dependencies{Config: c, Store: store, BotID: me.ID})
 	if err != nil {
@@ -471,7 +476,7 @@ func main() {
 
 // Apply owner limits before starting any feature, including recovery workers.
 func configureGuilds(store *storage.Store, c config.Config) {
-	store.ConfigureGuilds(nil, c.DeniedModules, nil)
+	store.ConfigureGuilds(nil, nil, nil)
 }
 
 // Discord application flags describe available gateway capabilities. They

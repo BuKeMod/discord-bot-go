@@ -47,6 +47,11 @@ def rehearse(candidate, root):
                          "VALUES(?,?,?,?,?,?,?)", (i, guild, "room"+guild, "owner", "game", 100, 200))
             conn.execute("INSERT INTO utility_party_members VALUES(?,?,?,?)", (i, "player"+guild, "main", i))
             conn.execute("INSERT INTO voice_activity VALUES(?,?,?,?)", (guild, "owner", i * 45, 100))
+        # Owner restrictions and their evidence must survive restart, upgrade and rollback
+        # even though the verification config below has no BOT_OWNER_ID.
+        conn.execute("INSERT INTO guild_module_restrictions VALUES(?,?,?)", ("123456789012345678", "party", 1))
+        conn.execute("INSERT INTO guild_module_restriction_audit(actor,changed_at,guild,module,was_restricted,is_restricted) VALUES(?,?,?,?,?,?)",
+                     ("223456789012345678", "2026-01-01T00:00:00Z", "123456789012345678", "party", 0, 1))
 
     def records():
         with closing(sqlite3.connect(db)) as conn:
@@ -54,10 +59,14 @@ def rehearse(candidate, root):
                 "SELECT guild,channel_id,owner_id,status FROM tickets ORDER BY guild",
                 "SELECT guild_id,user_id FROM utility_parties JOIN utility_party_members ON id=party_id ORDER BY guild_id",
                 "SELECT guild,user,total_seconds FROM voice_activity ORDER BY guild",
+                "SELECT guild,module,restricted FROM guild_module_restrictions ORDER BY guild,module",
+                "SELECT actor,changed_at,guild,module,was_restricted,is_restricted FROM guild_module_restriction_audit ORDER BY id",
                 "SELECT module,version FROM schema_migrations ORDER BY module,version")]
 
     before = records()
     require(all(len(rows) == 2 for rows in before[:3]), "missing guild fixtures")
+    require(before[3] == [("123456789012345678", "party", 1)] and before[4][0][0] == "223456789012345678",
+            "missing owner restriction fixture or audit evidence")
     # Build a disposable successor. Only this test build carries the next migration.
     successor = root / "next" / candidate.name
     successor.parent.mkdir()
@@ -85,17 +94,27 @@ func Steps() []string {
     require(digest(bot) == digest(successor), "successor not installed")
     run(*probe, cwd=root)
     after = records()
-    require(after[:3] == before[:3], "guild data changed during migration")
-    version = max(v for owner, v in before[3] if owner == "Voice_activity")
-    expected = before[3] + [("Voice_activity", version + n) for n in (1, 2)]
-    require(after[3] == sorted(expected), "missing next migrations")
+    require(after[:5] == before[:5], "guild data, restrictions or owner audit changed during migration")
+    version = max(v for owner, v in before[5] if owner == "Voice_activity")
+    expected = before[5] + [("Voice_activity", version + n) for n in (1, 2)]
+    require(after[5] == sorted(expected), "missing next migrations")
+
+    # The packaged executable can set and list policy offline without BOT_OWNER_ID.
+    run(bot, "--data-dir", root, "policy", "set", "-db", db,
+        "-actor", "223456789012345678", "-guild", "123456789012345678",
+        "-group", "party", "-restricted", "false", cwd=root)
+    policy_state = records()
+    require(policy_state[3] == [("123456789012345678", "party", 0)] and len(policy_state[4]) == 2,
+            "packaged offline policy command failed to record new state and audit evidence")
+    listed = run(bot, "--data-dir", root, "policy", "list", "-db", db, cwd=root)
+    require(b"party" in listed and b"new=false" in listed, "packaged policy list omitted active state or evidence")
     config.write_bytes(b"DISCORD_TOKEN=fixture\nBOT_STATUS=changed\n")
     with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("UPDATE voice_activity SET total_seconds=999")
     run(bot, "--data-dir", root, "rollback", "--yes", cwd=root)
     require([digest(p) for p in (bot, config, db)] == original, "rollback did not restore the original set")
     run(*probe, cwd=root)
-    require(records() == before, "rollback lost data or changed migration history")
+    require(records() == before, "rollback lost data, restriction policy, audit evidence or migration history")
     print("two-guild upgrade and binary/config/database rollback OK")
 
     # Conflict in the final step, after a schema, data and history write.

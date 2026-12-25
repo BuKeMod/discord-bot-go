@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,6 +29,50 @@ type Welcome struct{ Channel, Message string }
 
 type GroupRestriction struct {
 	Direct, Inherited bool
+}
+
+type RestrictionAudit struct {
+	Actor, ChangedAt, Guild, Group string
+	WasRestricted, IsRestricted    bool
+}
+
+func (s *Store) GuildModuleRestrictionAudit(ctx context.Context, guild string, limit int) ([]RestrictionAudit, error) {
+	if limit < 1 || limit > 500 {
+		limit = 100
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT actor,changed_at,guild,module,was_restricted,is_restricted
+		FROM guild_module_restriction_audit WHERE (? = '' OR guild=?) ORDER BY changed_at DESC,rowid DESC LIMIT ?`, guild, guild, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var entries []RestrictionAudit
+	for rows.Next() {
+		var e RestrictionAudit
+		var before, after int
+		if err := rows.Scan(&e.Actor, &e.ChangedAt, &e.Guild, &e.Group, &before, &after); err != nil {
+			return nil, err
+		}
+		e.WasRestricted, e.IsRestricted = before != 0, after != 0
+		entries = append(entries, e)
+	}
+	return entries, rows.Err()
+}
+
+func (s *Store) GuildModuleRestrictionAuditFor(ctx context.Context, guild, group string) (*RestrictionAudit, error) {
+	var entry RestrictionAudit
+	var before, after int
+	err := s.db.QueryRowContext(ctx, `SELECT actor,changed_at,guild,module,was_restricted,is_restricted
+		FROM guild_module_restriction_audit WHERE guild=? AND module=? ORDER BY changed_at DESC,id DESC LIMIT 1`, guild, group).
+		Scan(&entry.Actor, &entry.ChangedAt, &entry.Guild, &entry.Group, &before, &after)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	entry.WasRestricted, entry.IsRestricted = before != 0, after != 0
+	return &entry, nil
 }
 
 // GuildGroupRestrictions returns one policy snapshot for the owner's settings page.
@@ -227,22 +270,6 @@ func (s *Store) GuildModuleRestrictions(ctx context.Context) (map[string]map[str
 	return out, rows.Err()
 }
 
-// ValidateLegacyRestrictions rejects a legacy configuration that omits an active SQLite restriction.
-func (s *Store) ValidateLegacyRestrictions(ctx context.Context) error {
-	active, err := s.GuildModuleRestrictions(ctx)
-	if err != nil {
-		return err
-	}
-	for guild, groups := range active {
-		for group := range groups {
-			if !s.legacyGroupDenied(guild, group) {
-				return fmt.Errorf("BOT_DENIED_MODULES does not preserve active SQLite restriction %s:%s; remove the legacy setting only after manually verifying SQLite restrictions", guild, group)
-			}
-		}
-	}
-	return nil
-}
-
 // SetGuildModuleRestriction atomically updates the active policy and records actual changes.
 func (s *Store) SetGuildModuleRestriction(ctx context.Context, actor, guild, group string, restricted bool) error {
 	if s == nil || s.db == nil {
@@ -250,9 +277,6 @@ func (s *Store) SetGuildModuleRestriction(ctx context.Context, actor, guild, gro
 	}
 	if actor == "" || guild == "" || group == "" {
 		return errors.New("actor, guild and group are required")
-	}
-	if s.legacyPolicyActive() {
-		return errors.New("owner policy writes are disabled while BOT_DENIED_MODULES is configured")
 	}
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()

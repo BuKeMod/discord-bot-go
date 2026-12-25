@@ -208,14 +208,17 @@ func (s *Server) owner(w http.ResponseWriter, r *http.Request, session loginSess
 			groups = append(groups, ownerToggle{Key: group.Key, Name: group.Name, Description: group.Description, Restriction: restrictions[group.Key]})
 		}
 	}
-	render(w, "owner", page{CSRF: session.csrf, OwnerGroups: groups, OwnerGuild: guild, LegacyOwnerWritesDisabled: len(s.cfg.BotConfig.DeniedModules) != 0})
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	audit, err := s.store.GuildModuleRestrictionAudit(ctx, guild, 100)
+	if err != nil {
+		http.Error(w, "restriction history unavailable", http.StatusInternalServerError)
+		return
+	}
+	render(w, "owner", page{CSRF: session.csrf, OwnerGroups: groups, OwnerGuild: guild, OwnerAudit: audit})
 }
 
 func (s *Server) setOwnerRestriction(w http.ResponseWriter, r *http.Request, session loginSession) {
-	if len(s.cfg.BotConfig.DeniedModules) != 0 {
-		http.Error(w, "Owner policy changes are disabled while BOT_DENIED_MODULES is configured", http.StatusConflict)
-		return
-	}
 	guild, group, value := r.PostForm.Get("guild"), r.PostForm.Get("group"), r.PostForm.Get("restricted")
 	if !config.Snowflake(guild) || (value != "true" && value != "false") {
 		http.Error(w, "invalid restriction", http.StatusBadRequest)
@@ -488,8 +491,8 @@ type page struct {
 	BotOwner                         bool
 	CSRF, Guild, Ready, Warning      string
 	OwnerGuild                       string
-	LegacyOwnerWritesDisabled        bool
 	OwnerGroups                      []ownerToggle
+	OwnerAudit                       []storage.RestrictionAudit
 	Reports                          []healthView
 	WelcomeAllowed                   bool
 	Guilds                           []oauthGuild

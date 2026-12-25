@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/joho/godotenv"
-	"personal-discord-bot/internal/guildmodule"
 )
 
 type Config struct {
@@ -24,7 +23,6 @@ type Config struct {
 	GlobalCommands                           bool
 	BotStatus                                string
 	Warnings                                 []string
-	DeniedModules                            map[string][]string
 }
 
 // HasMessageContent reports whether the running bot has the privileged intent needed to read ticket transcripts.
@@ -62,6 +60,12 @@ func load(groups ...string) (Config, error) {
 			}
 		}
 	}
+	if _, ok := os.LookupEnv("BOT_DENIED_MODULES"); ok {
+		return Config{}, retiredDeniedModulesError()
+	}
+	if err := validateDeniedModules(values); err != nil {
+		return Config{}, err
+	}
 	if err := validateFileConfigKeys(values); err != nil {
 		return Config{}, err
 	}
@@ -94,6 +98,19 @@ func LoadFile(path string) (Config, error) {
 func LoadFileWithGroups(path string, groups []string) (Config, error) {
 	return loadFile(path, groups...)
 }
+
+// RejectDeniedModuleSource prevents interactive setup from prompting or saving while the retired source remains.
+func RejectDeniedModuleSource(path string) error {
+	if _, ok := os.LookupEnv("BOT_DENIED_MODULES"); ok {
+		return retiredDeniedModulesError()
+	}
+	values, err := readOptional(path)
+	if err != nil {
+		return err
+	}
+	return validateDeniedModules(values)
+}
+
 func loadFile(path string, groups ...string) (Config, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -103,6 +120,12 @@ func loadFile(path string, groups ...string) (Config, error) {
 	values, err := godotenv.Parse(file)
 	if err != nil {
 		return Config{}, fmt.Errorf("invalid .env syntax in %s", path)
+	}
+	if err := validateDeniedModules(values); err != nil {
+		return Config{}, err
+	}
+	if _, ok := os.LookupEnv("BOT_DENIED_MODULES"); ok {
+		return Config{}, retiredDeniedModulesError()
 	}
 	if err := validateFileConfigKeys(values); err != nil {
 		return Config{}, err
@@ -118,6 +141,17 @@ func loadFile(path string, groups ...string) (Config, error) {
 	return c, err
 }
 
+func validateDeniedModules(values map[string]string) error {
+	if _, ok := values["BOT_DENIED_MODULES"]; ok {
+		return retiredDeniedModulesError()
+	}
+	return nil
+}
+
+func retiredDeniedModulesError() error {
+	return errors.New("BOT_DENIED_MODULES is no longer supported; before starting, use `discord-bot policy set -db <path> -actor <owner-id> -guild <guild-id> -group <group-key> -restricted true|false` for every prior restriction, verify each reported audit entry with `discord-bot policy list -db <path>`, then remove BOT_DENIED_MODULES from the process environment and selected config file")
+}
+
 // Warn about possible misspellings while allowing additional deployment settings.
 func fileWarnings(values map[string]string) []string {
 	var warnings []string
@@ -126,7 +160,7 @@ func fileWarnings(values map[string]string) []string {
 		case "DISCORD_TOKEN", "DISCORD_GUILD_ID", "DB_PATH", "WELCOME_ENABLED",
 			"MEMBER_LOGS_ENABLED", "MESSAGE_LOGS_ENABLED", "TICKET_TRANSCRIPTS_ENABLED",
 			"ROLES_ENABLED", "GLOBAL_COMMANDS", "MULTI_GUILD", "BOT_STATUS",
-			"BOT_ALLOWED_GUILDS", "BOT_DENIED_MODULES":
+			"BOT_ALLOWED_GUILDS":
 			continue
 		}
 		for _, prefix := range []string{"DISCORD_", "TICKET_", "MEMBER_LOGS_", "MESSAGE_LOGS_", "WELCOME_", "ROLES_"} {
@@ -145,7 +179,7 @@ func validateFileConfigKeys(values map[string]string) error {
 		for _, prefix := range []string{"DISCORD_GUILD_", "BOT_ALLOWED_", "BOT_DENIED_"} {
 			if strings.HasPrefix(key, prefix) {
 				switch key {
-				case "DISCORD_GUILD_ID", "BOT_ALLOWED_GUILDS", "BOT_DENIED_MODULES":
+				case "DISCORD_GUILD_ID", "BOT_ALLOWED_GUILDS":
 					// Recognized keys in these namespaces.
 				default:
 					return fmt.Errorf("unknown configuration key %s", key)
@@ -182,6 +216,9 @@ func parseFileValues(values map[string]string, groups ...string) (Config, error)
 	if err := validateRetiredGuildKeys(values); err != nil {
 		return Config{}, err
 	}
+	if err := validateDeniedModules(values); err != nil {
+		return Config{}, err
+	}
 	return parseScope(func(name string) string { return values[name] }, groups...)
 }
 func parseScope(getenv func(string) string, groups ...string) (Config, error) {
@@ -189,16 +226,6 @@ func parseScope(getenv func(string) string, groups ...string) (Config, error) {
 	var err error
 	if c.Token == "" {
 		return c, ErrCredentials
-	}
-	c.DeniedModules = make(map[string][]string)
-	if value := strings.TrimSpace(getenv("BOT_DENIED_MODULES")); value != "" {
-		for _, entry := range strings.Split(value, ",") {
-			parts := strings.Split(strings.TrimSpace(entry), ":")
-			if len(parts) != 2 || !Snowflake(parts[0]) || !validDeniedModule(parts[1], groups...) {
-				return c, fmt.Errorf("BOT_DENIED_MODULES entries must be GUILD_ID:module with valid IDs and modules")
-			}
-			c.DeniedModules[parts[0]] = append(c.DeniedModules[parts[0]], parts[1])
-		}
 	}
 	if c.DBPath == "" {
 		c.DBPath = "data/bot.db"
@@ -251,26 +278,6 @@ func parseScope(getenv func(string) string, groups ...string) (Config, error) {
 		c.BotStatus = "/help"
 	}
 	return c, nil
-}
-
-func validDeniedModule(key string, groups ...string) bool {
-	if _, ok := guildmodule.Lookup(key); ok {
-		return true
-	}
-	switch key {
-	case "member_logs", "message_logs", "ticket_transcripts", "ticket_no_archive":
-		return true
-	default:
-		if key == "" || len(key) > 80 {
-			return false
-		}
-		for _, allowed := range groups {
-			if key == allowed {
-				return true
-			}
-		}
-		return false
-	}
 }
 
 func Snowflake(s string) bool {

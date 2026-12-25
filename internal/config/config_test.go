@@ -114,12 +114,24 @@ func TestPublicTokenOnlyConfigurationAndRetiredKeys(t *testing.T) {
 	}
 }
 
-func TestDeniedModulesRemainSupportedDuringMigration(t *testing.T) {
-	c, err := parseFileValues(map[string]string{
-		"DISCORD_TOKEN": "test-token", "BOT_DENIED_MODULES": "123456789012345678:welcome",
-	})
-	if err != nil || len(c.DeniedModules["123456789012345678"]) != 1 {
-		t.Fatalf("stored module restrictions must remain active: %+v %v", c, err)
+func TestDeniedModulesPresenceRejectedInEnvironmentAndSelectedFile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("DISCORD_TOKEN", "test-token")
+	for _, value := range []string{"", "   ", "123456789012345678:welcome"} {
+		t.Setenv("BOT_DENIED_MODULES", value)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "BOT_DENIED_MODULES") || !strings.Contains(err.Error(), "policy set") {
+			t.Fatalf("environment presence %q should stop startup with migration steps: %v", value, err)
+		}
+	}
+	_ = os.Unsetenv("BOT_DENIED_MODULES")
+	path := filepath.Join(t.TempDir(), "selected.env")
+	for _, value := range []string{"", "   ", "123456789012345678:welcome"} {
+		if err := os.WriteFile(path, []byte("DISCORD_TOKEN=test-token\nBOT_DENIED_MODULES="+value+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadFile(path); err == nil || !strings.Contains(err.Error(), "BOT_DENIED_MODULES") || !strings.Contains(err.Error(), "policy list") {
+			t.Fatalf("file presence %q should stop startup with migration steps: %v", value, err)
+		}
 	}
 }
 

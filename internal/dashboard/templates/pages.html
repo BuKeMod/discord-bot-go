@@ -41,16 +41,19 @@
 {{define "owner"}}
 {{template "header" .}}
 <h1>Owner Dashboard</h1>
-{{if .LegacyOwnerWritesDisabled}}<article class="warning">ปิดการแก้ข้อจำกัดชั่วคราว เพราะยังตั้งค่า BOT_DENIED_MODULES อยู่ โปรดย้ายและตรวจข้อจำกัดด้วยตนเองก่อนนำค่านี้ออก</article>{{end}}
 <form method="get" action="/owner"><label>รหัสเซิร์ฟเวอร์ <input name="guild" value="{{.OwnerGuild}}" required pattern="[0-9]{17,20}"></label><button>โหลดเซิร์ฟเวอร์</button></form>
 {{if .OwnerGuild}}
 <h2>กลุ่มสวิตช์ของเซิร์ฟเวอร์ {{.OwnerGuild}}</h2>
 {{range .OwnerGroups}}
 <article><strong>{{.Name}}</strong><p>{{.Description}}</p><p>สถานะข้อจำกัด: {{if .Restriction.Direct}}จำกัดโดยเจ้าของบอท{{else if .Restriction.Inherited}}จำกัดผ่านกลุ่มหลัก{{else}}ไม่จำกัด{{end}}</p>
-<form method="post" action="/owner"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="guild" value="{{$.OwnerGuild}}"><input type="hidden" name="group" value="{{.Key}}"><input type="hidden" name="restricted" value="{{if .Restriction.Direct}}false{{else}}true{{end}}"><button {{if $.LegacyOwnerWritesDisabled}}disabled{{end}}>{{if .Restriction.Direct}}ยกเลิกข้อจำกัด{{else}}จำกัดกลุ่ม{{end}}</button></form></article>
+<form method="post" action="/owner"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="guild" value="{{$.OwnerGuild}}"><input type="hidden" name="group" value="{{.Key}}"><input type="hidden" name="restricted" value="{{if .Restriction.Direct}}false{{else}}true{{end}}"><button>{{if .Restriction.Direct}}ยกเลิกข้อจำกัด{{else}}จำกัดกลุ่ม{{end}}</button></form></article>
 {{end}}
 {{end}}
 <p>คุณเข้าสู่ระบบด้วยบัญชีเจ้าของบอทแล้ว</p>
+<h2>Restriction history</h2>
+<table><thead><tr><th>Time (UTC)</th><th>Actor</th><th>Guild</th><th>Group</th><th>Previous</th><th>New</th></tr></thead><tbody>
+{{range .OwnerAudit}}<tr><td>{{.ChangedAt}}</td><td>{{.Actor}}</td><td>{{.Guild}}</td><td>{{.Group}}</td><td>{{if .WasRestricted}}Restricted{{else}}Allowed{{end}}</td><td>{{if .IsRestricted}}Restricted{{else}}Allowed{{end}}</td></tr>{{else}}<tr><td colspan="6">No restriction changes recorded.</td></tr>{{end}}
+</tbody></table>
 {{template "footer" .}}
 {{end}}
 
