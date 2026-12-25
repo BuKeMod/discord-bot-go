@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 import zipfile
 
@@ -160,5 +161,40 @@ def verify(candidate, temp):
 
 
 if __name__ == "__main__":
+    source = Path(sys.argv[1]).resolve(strict=True)
     with tempfile.TemporaryDirectory() as directory:
-        verify(Path(sys.argv[1]).resolve(strict=True), Path(directory).resolve())
+        temp = Path(directory).resolve()
+        if source.name.endswith(".tar.gz"):
+            archive_type = "tar"
+            member_name = "bin/discord-bot-linux-amd64"
+            binary_name = "discord-bot-linux-amd64"
+            with tarfile.open(source, "r:gz") as archive:
+                member = archive.getmember(member_name)
+                require(member.isfile(), "package has no regular Linux amd64 executable")
+                data = archive.extractfile(member).read()
+                mode = member.mode
+        elif source.suffix == ".zip":
+            archive_type = "zip"
+            member_name = "discord-bot-windows-amd64.exe"
+            binary_name = member_name
+            with zipfile.ZipFile(source) as archive:
+                require(member_name in archive.namelist(), "package has no Windows amd64 executable")
+                data = archive.read(member_name)
+            mode = 0o755
+        else:
+            # Preserve direct executable invocation for local and older workflows.
+            verification = temp / "verification"
+            verification.mkdir()
+            verify(source, verification)
+            raise SystemExit(0)
+
+        candidate = temp / "package-binary" / binary_name
+        candidate.parent.mkdir()
+        candidate.write_bytes(data)
+        candidate.chmod(mode)
+        manifest = (source.parent / "SHA256SUMS").read_text(encoding="ascii").splitlines()
+        expected = f"{digest(candidate)}  {binary_name}"
+        require(expected in manifest, f"packaged executable does not match release checksum manifest ({archive_type})")
+        verification = temp / "verification"
+        verification.mkdir()
+        verify(candidate, verification)

@@ -66,13 +66,30 @@ class ReleaseGates(unittest.TestCase):
                     self.assertEqual(result.returncode == 0, valid, result)
 
     def test_failed_job_blocks_draft_on_version_tag(self):
-        for failed in ("checks", "verify", "attest"):
+        for failed in ("checks", "verify", "native-tests", "native-package-smoke", "attest"):
             with self.subTest(failed=failed):
                 result = simulate("push", "refs/tags/v1.2.3", failed)
                 self.assertEqual(result["draft"], "skipped")
                 if failed == "checks":
                     self.assertEqual(result["verify"], "skipped")
                     self.assertEqual(result["attest"], "skipped")
+
+    def test_native_tests_run_independently_on_windows_and_macos(self):
+        native = jobs["native-tests"]
+        self.assertFalse(native.get("needs"))
+        platforms = {row["os"] for row in native["strategy"]["matrix"]["include"]}
+        self.assertEqual(platforms, {"windows-2022", "macos-15-intel"})
+        self.assertIn("go test -count=1 ./...", [step.get("run") for step in native["steps"]])
+        self.assertIn("native-tests", jobs["attest"]["needs"])
+
+    def test_native_package_smoke_runs_matching_archive_and_gates_attestation(self):
+        native = jobs["native-package-smoke"]
+        self.assertEqual(native["needs"], "verify")
+        platforms = {row["os"] for row in native["strategy"]["matrix"]["include"]}
+        self.assertEqual(platforms, {"windows-2022", "macos-15-intel"})
+        commands = [step.get("run", "") for step in native["steps"]]
+        self.assertTrue(any("verify_release.py" in command for command in commands))
+        self.assertIn("native-package-smoke", jobs["attest"]["needs"])
 
     def test_only_version_tag_push_attests_and_drafts(self):
         for event, ref, expected in (
