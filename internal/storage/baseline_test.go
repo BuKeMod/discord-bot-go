@@ -54,7 +54,7 @@ func TestBaselineReminderRestart(t *testing.T) {
 	if enabled, err := store.ModuleEnabled(t.Context(), "guild", "utility"); err != nil || enabled {
 		t.Fatalf("utility should start disabled: %v, %v", enabled, err)
 	}
-	status, err := storage.DatabaseStatus(path, map[string]int64{"core": 1, "Settings": 2, "Utility_remind": 1})
+	status, err := storage.DatabaseStatus(path, map[string]int64{"core": 2, "Settings": 2, "Utility_remind": 1})
 	if err != nil || !strings.Contains(status, `"Utility_remind" recorded=1 supported=1`) ||
 		!strings.Contains(status, `"Settings" recorded=2 supported=2`) {
 		t.Fatalf("before enabling: %s %v", status, err)
@@ -190,7 +190,7 @@ func TestOpenDoesNotMigrateWhenSnapshotIntegrityCheckFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	status, err := storage.InstalledDatabaseStatus(path)
-	if err != nil || status != "supported (user_version=1)\n\"core\" recorded=1 supported=1" {
+	if err != nil || status != "supported (user_version=1)\n\"core\" recorded=2 supported=2" {
 		t.Fatalf("after failed backup: %s %v", status, err)
 	}
 }

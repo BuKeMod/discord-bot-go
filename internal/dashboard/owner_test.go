@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"os"
@@ -9,7 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bwmarrin/discordgo"
+	"personal-discord-bot/features/admin_module"
 	"personal-discord-bot/internal/config"
+	"personal-discord-bot/internal/feature"
+	"personal-discord-bot/internal/storage"
 )
 
 func TestOwnerDashboard(t *testing.T) {
@@ -69,5 +74,77 @@ func TestOwnerDashboard(t *testing.T) {
 	s.sessions["session"] = sess
 	if w := request(s, "GET", "/owner", nil, true); w.Code != 401 {
 		t.Fatal(w.Code)
+	}
+}
+
+func TestOwnerRestrictionRequiresOwnerAndCSRFAndAppliesToGuildSettings(t *testing.T) {
+	s, _ := testServer(t)
+	s.cfg.BotConfig.BotOwnerID = userID
+	store, err := storage.Open(filepath.Join(t.TempDir(), "owner.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.ConfigureGuilds([]string{guildA, guildB}, nil, nil)
+	t.Cleanup(func() { _ = store.Close() })
+	s.store = store
+	if err := store.SetModuleEnabled(context.Background(), guildA, "moderation", true); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := feature.New(admin_module.New(feature.Dependencies{Store: s.store}), feature.Module{Name: "moderation_fixture", Group: "moderation"}, feature.Module{Name: "party", Group: "party"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.registry = registry
+	if w := request(s, "GET", "/owner?guild="+guildA, nil, true); w.Code != 200 || !strings.Contains(w.Body.String(), "กลุ่มสวิตช์ของเซิร์ฟเวอร์") {
+		t.Fatalf("owner guild controls: %d %s", w.Code, w.Body)
+	}
+	post := url.Values{"guild": {guildA}, "group": {"moderation"}, "restricted": {"true"}, "csrf": {"wrong"}}
+	if w := request(s, "POST", "/owner", post, true); w.Code != http.StatusForbidden {
+		t.Fatalf("bad csrf: %d", w.Code)
+	}
+	post.Set("csrf", "csrf")
+	if w := request(s, "POST", "/owner", post, true); w.Code != http.StatusSeeOther {
+		t.Fatalf("restriction save: %d %s", w.Code, w.Body)
+	}
+	if s.store.GroupAllowed(guildA, "moderation") || !s.store.GroupAllowed(guildB, "moderation") {
+		t.Fatal("restriction did not apply to Guild A only")
+	}
+	values := url.Values{"csrf": {"csrf"}, "module": {"moderation"}, "enabled": {"false"}}
+	if w := request(s, "POST", "/guild/"+guildA+"/modules", values, true); w.Code != http.StatusBadRequest {
+		t.Fatalf("conflicting dashboard setting: %d %s", w.Code, w.Body)
+	}
+	discord, err := discordgo.New("Bot fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	discord.Client.Transport = roundTrip(func(*http.Request) (int, string) { return http.StatusNoContent, "" })
+	interaction := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+		ID: "1", Token: "fixture", Type: discordgo.InteractionMessageComponent, GuildID: guildA,
+		Member: &discordgo.Member{Permissions: discordgo.PermissionAdministrator},
+		Data:   discordgo.MessageComponentInteractionData{CustomID: "module_set:off:moderation"},
+	}}
+	if err := registry.ExecuteComponent(context.Background(), discord, interaction); err != nil {
+		t.Fatalf("Discord module control: %v", err)
+	}
+	var configured int
+	if err := s.store.SQL().QueryRow("SELECT enabled FROM guild_modules WHERE guild=? AND module=?", guildA, "moderation").Scan(&configured); err != nil || configured != 1 {
+		t.Fatalf("Discord changed restricted group: enabled=%d err=%v", configured, err)
+	}
+	post.Set("restricted", "false")
+	if w := request(s, "POST", "/owner", post, true); w.Code != http.StatusSeeOther {
+		t.Fatalf("unrestrict: %d", w.Code)
+	}
+	if !s.store.GroupAllowed(guildA, "moderation") {
+		t.Fatal("unrestriction did not apply immediately")
+	}
+}
+
+func TestOwnerRestrictionWritesDisabledForLegacyPolicy(t *testing.T) {
+	s, _ := testServer(t)
+	s.cfg.BotConfig.BotOwnerID = userID
+	s.cfg.BotConfig.DeniedModules = map[string][]string{guildA: {"party"}}
+	post := url.Values{"csrf": {"csrf"}, "guild": {guildA}, "group": {"party"}, "restricted": {"true"}}
+	if w := request(s, "POST", "/owner", post, true); w.Code != http.StatusConflict {
+		t.Fatalf("legacy policy accepted owner write: %d", w.Code)
 	}
 }

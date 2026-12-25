@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -143,12 +144,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "เฉพาะเจ้าของบอท", http.StatusForbidden)
 			return
 		}
+		if r.Method == http.MethodPost {
+			s.setOwnerRestriction(w, r, sess)
+			return
+		}
 		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", "GET")
+			w.Header().Set("Allow", "GET, POST")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		render(w, "owner", page{CSRF: sess.csrf})
+		s.owner(w, r, sess)
 		return
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
@@ -183,6 +188,67 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+type ownerToggle struct {
+	Key, Name, Description string
+	Restricted             bool
+}
+
+func (s *Server) owner(w http.ResponseWriter, r *http.Request, session loginSession) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	_, err := s.store.GuildModuleRestrictions(ctx)
+	if err != nil {
+		http.Error(w, "อ่านข้อจำกัดไม่ได้", http.StatusInternalServerError)
+		return
+	}
+	groups := make([]ownerToggle, 0)
+	for _, group := range guildsettings.ModuleOptions(s.registry) {
+		groups = append(groups, ownerToggle{Key: group.Key, Name: group.Name, Description: group.Description})
+	}
+	// Owner controls show the selected guild's persisted state.
+	guild := r.URL.Query().Get("guild")
+	if guild != "" && !config.Snowflake(guild) {
+		http.Error(w, "รหัสเซิร์ฟเวอร์ไม่ถูกต้อง", http.StatusBadRequest)
+		return
+	}
+	if config.Snowflake(guild) {
+		for i := range groups {
+			groups[i].Restricted = !s.store.GroupAllowed(guild, groups[i].Key)
+		}
+	}
+	render(w, "owner", page{CSRF: session.csrf, OwnerGroups: groups, OwnerGuild: guild, LegacyOwnerWritesDisabled: len(s.cfg.BotConfig.DeniedModules) != 0})
+}
+
+func (s *Server) setOwnerRestriction(w http.ResponseWriter, r *http.Request, session loginSession) {
+	if len(s.cfg.BotConfig.DeniedModules) != 0 {
+		http.Error(w, "Owner policy changes are disabled while BOT_DENIED_MODULES is configured", http.StatusConflict)
+		return
+	}
+	guild, group, value := r.PostForm.Get("guild"), r.PostForm.Get("group"), r.PostForm.Get("restricted")
+	if !config.Snowflake(guild) || (value != "true" && value != "false") {
+		http.Error(w, "invalid restriction", http.StatusBadRequest)
+		return
+	}
+	valid := false
+	for _, option := range guildsettings.ModuleOptions(s.registry) {
+		if option.Key == group {
+			valid = true
+			break
+		}
+	}
+	if !valid {
+		http.Error(w, "invalid group", http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	if err := s.store.SetGuildModuleRestriction(ctx, session.user, guild, group, value == "true"); err != nil {
+		http.Error(w, "restriction could not be saved", http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, "/owner?guild="+url.QueryEscape(guild), http.StatusSeeOther)
 }
 func (s *Server) session(r *http.Request) (loginSession, bool) {
 	c, e := r.Cookie("dashboard_session")
@@ -431,6 +497,9 @@ type healthView struct{ Name, State, Detail string }
 type page struct {
 	BotOwner                         bool
 	CSRF, Guild, Ready, Warning      string
+	OwnerGuild                       string
+	LegacyOwnerWritesDisabled        bool
+	OwnerGroups                      []ownerToggle
 	Reports                          []healthView
 	WelcomeAllowed                   bool
 	Guilds                           []oauthGuild

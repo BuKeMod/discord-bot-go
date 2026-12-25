@@ -262,6 +262,11 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	}
 	defer store.Close()
 	configureGuilds(store, c)
+	if len(c.DeniedModules) != 0 {
+		if err := store.ValidateLegacyRestrictions(ctx); err != nil {
+			return err
+		}
+	}
 	c = runtimeConfig(ctx, s, c)
 	registry, err := features.New(feature.Dependencies{Config: c, Store: store, BotID: me.ID})
 	if err != nil {

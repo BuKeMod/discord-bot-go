@@ -51,12 +51,12 @@ func TestOpenRejectsIncompatibleDatabaseBeforeWriting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const history = "PRAGMA user_version=1; CREATE TABLE schema_migrations(module TEXT,version INTEGER, PRIMARY KEY(module,version)); INSERT INTO schema_migrations VALUES('core',1);"
+	const history = "PRAGMA user_version=1; CREATE TABLE schema_migrations(module TEXT,version INTEGER, PRIMARY KEY(module,version)); INSERT INTO schema_migrations VALUES('core',1),('core',2);"
 	for name, fixture := range map[string]string{
 		"legacy v1.0.0":      string(legacy),
 		"legacy unversioned": "CREATE TABLE old(data)",
 		"legacy collision":   "PRAGMA user_version=1; CREATE TABLE guild_modules(data)",
-		"core":               history + "INSERT INTO schema_migrations VALUES('core',2)",
+		"core":               history + "INSERT INTO schema_migrations VALUES('core',3)",
 		"ticket":             history + "INSERT INTO schema_migrations VALUES('ticket',1),('ticket',2)",
 	} {
 		t.Run(name, func(t *testing.T) {

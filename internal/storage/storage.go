@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	_ "modernc.org/sqlite"
 	"personal-discord-bot/internal/guildmodule"
@@ -13,6 +16,8 @@ import (
 type Store struct {
 	db                 *sql.DB
 	seeded             sync.Map
+	policyMu           sync.Mutex
+	ownerPolicy        atomic.Pointer[restrictionSnapshot]
 	allowedGuilds      map[string]struct{}
 	deniedGroups       map[string]map[string]struct{}
 	configuredDefaults map[string]bool
@@ -20,6 +25,7 @@ type Store struct {
 	legacyMulti        bool
 	registeredDefaults map[string]bool
 }
+type restrictionSnapshot struct{ groups map[string]map[string]bool }
 type Welcome struct{ Channel, Message string }
 
 func Open(path string) (*Store, error) {
@@ -106,17 +112,186 @@ func (s *Store) GroupAllowed(guild, group string) bool {
 	if !s.GuildAllowed(guild) {
 		return false
 	}
-	_, denied := s.deniedGroups[guild][group]
-	if denied {
+	if s.legacyPolicyActive() {
+		return !s.legacyGroupDenied(guild, group)
+	}
+	snapshot := s.ownerPolicy.Load()
+	if snapshot == nil {
+		return true
+	}
+	active := snapshot.groups[guild]
+	if active[group] {
 		return false
 	}
-	if group == "message_logs" || group == "member_logs" {
-		_, denied = s.deniedGroups[guild]["logs"]
+	if group == "member_logs" || group == "message_logs" {
+		return !active["logs"]
 	}
 	if group == "ticket_transcripts" || group == "ticket_no_archive" {
+		return !active["tickets"]
+	}
+	return true
+}
+
+func (s *Store) moduleDenied(ctx context.Context, q restrictionQueryer, guild, group string) (bool, error) {
+	if s.legacyPolicyActive() {
+		return s.legacyGroupDenied(guild, group), nil
+	}
+	return restrictionDenied(ctx, q, guild, group)
+}
+
+type restrictionQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func restrictionDenied(ctx context.Context, q restrictionQueryer, guild, group string) (bool, error) {
+	keys := []string{group}
+	switch group {
+	case "member_logs", "message_logs":
+		keys = append(keys, "logs")
+	case "ticket_transcripts", "ticket_no_archive":
+		keys = append(keys, "tickets")
+	}
+	for _, key := range keys {
+		var restricted int
+		err := q.QueryRowContext(ctx, "SELECT restricted FROM guild_module_restrictions WHERE guild=? AND module=?", guild, key).Scan(&restricted)
+		if err == nil && restricted != 0 {
+			return true, nil
+		}
+		if err != nil && err != sql.ErrNoRows {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+func (s *Store) legacyPolicyActive() bool {
+	for _, groups := range s.deniedGroups {
+		if len(groups) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) legacyGroupDenied(guild, group string) bool {
+	_, denied := s.deniedGroups[guild][group]
+	if !denied && (group == "message_logs" || group == "member_logs") {
+		_, denied = s.deniedGroups[guild]["logs"]
+	}
+	if !denied && (group == "ticket_transcripts" || group == "ticket_no_archive") {
 		_, denied = s.deniedGroups[guild]["tickets"]
 	}
-	return !denied
+	return denied
+}
+
+// GuildModuleRestrictions returns the configured owner policy by guild and group.
+func (s *Store) GuildModuleRestrictions(ctx context.Context) (map[string]map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT guild,module,restricted FROM guild_module_restrictions WHERE restricted=1 ORDER BY guild,module")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]map[string]bool{}
+	for rows.Next() {
+		var guild, group string
+		var restricted int
+		if err := rows.Scan(&guild, &group, &restricted); err != nil {
+			return nil, err
+		}
+		if out[guild] == nil {
+			out[guild] = map[string]bool{}
+		}
+		out[guild][group] = restricted != 0
+	}
+	return out, rows.Err()
+}
+
+// ValidateLegacyRestrictions rejects a legacy configuration that omits an active SQLite restriction.
+func (s *Store) ValidateLegacyRestrictions(ctx context.Context) error {
+	active, err := s.GuildModuleRestrictions(ctx)
+	if err != nil {
+		return err
+	}
+	for guild, groups := range active {
+		for group := range groups {
+			if !s.legacyGroupDenied(guild, group) {
+				return fmt.Errorf("BOT_DENIED_MODULES does not preserve active SQLite restriction %s:%s; remove the legacy setting only after manually verifying SQLite restrictions", guild, group)
+			}
+		}
+	}
+	return nil
+}
+
+// SetGuildModuleRestriction atomically updates the active policy and records actual changes.
+func (s *Store) SetGuildModuleRestriction(ctx context.Context, actor, guild, group string, restricted bool) error {
+	if s == nil || s.db == nil {
+		return errors.New("storage unavailable")
+	}
+	if actor == "" || guild == "" || group == "" {
+		return errors.New("actor, guild and group are required")
+	}
+	if s.legacyPolicyActive() {
+		return errors.New("owner policy writes are disabled while BOT_DENIED_MODULES is configured")
+	}
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var prior int
+	err = tx.QueryRowContext(ctx, "SELECT restricted FROM guild_module_restrictions WHERE guild=? AND module=?", guild, group).Scan(&prior)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if err == sql.ErrNoRows {
+		prior = 0
+	}
+	next := 0
+	if restricted {
+		next = 1
+	}
+	if prior == next {
+		return tx.Commit()
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO guild_module_restrictions(guild,module,restricted) VALUES(?,?,?)
+		ON CONFLICT(guild,module) DO UPDATE SET restricted=excluded.restricted`, guild, group, next); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO guild_module_restriction_audit(actor,changed_at,guild,module,was_restricted,is_restricted)
+		VALUES(?,?,?,?,?,?)`, actor, time.Now().UTC().Format(time.RFC3339Nano), guild, group, prior, next); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	current := s.ownerPolicy.Load()
+	groups := cloneRestrictions(current)
+	if groups[guild] == nil {
+		groups[guild] = map[string]bool{}
+	}
+	if restricted {
+		groups[guild][group] = true
+	} else {
+		delete(groups[guild], group)
+	}
+	s.ownerPolicy.Store(&restrictionSnapshot{groups: groups})
+	return nil
+}
+
+func cloneRestrictions(current *restrictionSnapshot) map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	if current == nil {
+		return out
+	}
+	for guild, groups := range current.groups {
+		out[guild] = make(map[string]bool, len(groups))
+		for group, restricted := range groups {
+			out[guild][group] = restricted
+		}
+	}
+	return out
 }
 
 func (s *Store) insertConfiguredDefaults(ctx context.Context, guild string) error {
@@ -474,14 +649,21 @@ func (s *Store) ModuleEnabled(ctx context.Context, guild, module string) (bool, 
 	if guild == "" {
 		return false, errors.New("guild is required")
 	}
-	if !s.GroupAllowed(guild, module) {
+	if !s.GuildAllowed(guild) {
+		return false, nil
+	}
+	restricted, err := s.moduleDenied(ctx, s.db, guild, module)
+	if err != nil {
+		return false, err
+	}
+	if restricted {
 		return false, nil
 	}
 	if err := s.insertConfiguredDefaults(ctx, guild); err != nil {
 		return false, err
 	}
 	var enabled int
-	err := s.db.QueryRowContext(ctx, "SELECT enabled FROM guild_modules WHERE guild=? AND module=?", guild, module).Scan(&enabled)
+	err = s.db.QueryRowContext(ctx, "SELECT enabled FROM guild_modules WHERE guild=? AND module=?", guild, module).Scan(&enabled)
 	if err == sql.ErrNoRows {
 		if module == "ticket_no_archive" || module == "ticket_transcripts" || module == "member_logs" || module == "message_logs" {
 			return false, nil
@@ -504,14 +686,29 @@ func (s *Store) IsModuleEnabled(ctx context.Context, guild, module string) bool 
 // SetTicketPolicy records an explicit administrator choice. A missing intent,
 // a failed read or a disabled transcript flag never grants permission to delete.
 func (s *Store) SetTicketPolicy(ctx context.Context, guild string, archive bool) error {
-	if !s.GroupAllowed(guild, "ticket_transcripts") || (!archive && !s.GroupAllowed(guild, "ticket_no_archive")) {
-		return errors.New("ticket policy restricted by owner")
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	denied := !s.GuildAllowed(guild)
+	for _, group := range []string{"tickets", "ticket_transcripts"} {
+		blocked, checkErr := s.moduleDenied(ctx, tx, guild, group)
+		if checkErr != nil {
+			return checkErr
+		}
+		denied = denied || blocked
+	}
+	if !archive {
+		blocked, checkErr := s.moduleDenied(ctx, tx, guild, "ticket_no_archive")
+		if checkErr != nil {
+			return checkErr
+		}
+		denied = denied || blocked
+	}
+	if denied {
+		return errors.New("ticket policy restricted by owner")
+	}
 	policy := "no_archive"
 	if archive {
 		policy = "archive"
@@ -536,15 +733,29 @@ func (s *Store) SetModuleEnabled(ctx context.Context, guild, module string, enab
 	if guild == "" {
 		return errors.New("guild is required")
 	}
-	if !s.GroupAllowed(guild, module) {
+	if !s.GuildAllowed(guild) {
 		return nil
 	}
 	val := 0
 	if enabled {
 		val = 1
 	}
-	_, err := s.db.ExecContext(ctx, "INSERT INTO guild_modules(guild, module, enabled) VALUES(?,?,?) ON CONFLICT(guild, module) DO UPDATE SET enabled=excluded.enabled", guild, module, val)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	restricted, err := s.moduleDenied(ctx, tx, guild, module)
+	if err != nil {
+		return err
+	}
+	if restricted {
+		return errors.New("module restricted by bot owner")
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO guild_modules(guild, module, enabled) VALUES(?,?,?) ON CONFLICT(guild, module) DO UPDATE SET enabled=excluded.enabled", guild, module, val); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ToggleModuleEnabled atomically reads and flips a module's effective setting.
@@ -555,7 +766,7 @@ func (s *Store) ToggleModuleEnabled(ctx context.Context, guild, module string) (
 	if guild == "" {
 		return false, errors.New("guild is required")
 	}
-	if !s.GroupAllowed(guild, module) {
+	if !s.GuildAllowed(guild) {
 		return false, nil
 	}
 	if err := s.insertConfiguredDefaults(ctx, guild); err != nil {
@@ -566,11 +777,26 @@ func (s *Store) ToggleModuleEnabled(ctx context.Context, guild, module string) (
 	if !ok || !group.DefaultEnabled {
 		initial = 1
 	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	restricted, err := s.moduleDenied(ctx, tx, guild, module)
+	if err != nil {
+		return false, err
+	}
+	if restricted {
+		return false, errors.New("module restricted by bot owner")
+	}
 	var enabled int
-	err := s.db.QueryRowContext(ctx, `INSERT INTO guild_modules(guild,module,enabled) VALUES(?,?,?)
+	err = tx.QueryRowContext(ctx, `INSERT INTO guild_modules(guild,module,enabled) VALUES(?,?,?)
 		ON CONFLICT(guild,module) DO UPDATE SET enabled=1-guild_modules.enabled
 		RETURNING enabled`, guild, module, initial).Scan(&enabled)
-	return enabled == 1, err
+	if err != nil {
+		return false, err
+	}
+	return enabled == 1, tx.Commit()
 }
 
 // SetGuildModulesEnabled changes every toggleable group in one transaction.
@@ -602,7 +828,11 @@ func (s *Store) SetGuildModulesEnabled(ctx context.Context, guild string, enable
 	}
 	defer stmt.Close()
 	for group := range s.ModuleGroups() {
-		if !s.GroupAllowed(guild, group) {
+		denied, checkErr := s.moduleDenied(ctx, tx, guild, group)
+		if checkErr != nil {
+			return checkErr
+		}
+		if denied {
 			continue
 		}
 		if _, err = stmt.ExecContext(ctx, guild, group, value); err != nil {

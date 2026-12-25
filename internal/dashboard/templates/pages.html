@@ -41,6 +41,15 @@
 {{define "owner"}}
 {{template "header" .}}
 <h1>Owner Dashboard</h1>
+{{if .LegacyOwnerWritesDisabled}}<article class="warning">ปิดการแก้ข้อจำกัดชั่วคราว เพราะยังตั้งค่า BOT_DENIED_MODULES อยู่ โปรดย้ายและตรวจข้อจำกัดด้วยตนเองก่อนนำค่านี้ออก</article>{{end}}
+<form method="get" action="/owner"><label>รหัสเซิร์ฟเวอร์ <input name="guild" value="{{.OwnerGuild}}" required pattern="[0-9]{17,20}"></label><button>โหลดเซิร์ฟเวอร์</button></form>
+{{if .OwnerGuild}}
+<h2>กลุ่มสวิตช์ของเซิร์ฟเวอร์ {{.OwnerGuild}}</h2>
+{{range .OwnerGroups}}
+<article><strong>{{.Name}}</strong><p>{{.Description}}</p><p>สถานะข้อจำกัด: {{if .Restricted}}จำกัดโดยเจ้าของบอท{{else}}ไม่จำกัด{{end}}</p>
+<form method="post" action="/owner"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="guild" value="{{$.OwnerGuild}}"><input type="hidden" name="group" value="{{.Key}}"><input type="hidden" name="restricted" value="{{if .Restricted}}false{{else}}true{{end}}"><button {{if $.LegacyOwnerWritesDisabled}}disabled{{end}}>{{if .Restricted}}ยกเลิกข้อจำกัด{{else}}จำกัดกลุ่ม{{end}}</button></form></article>
+{{end}}
+{{end}}
 <p>คุณเข้าสู่ระบบด้วยบัญชีเจ้าของบอทแล้ว</p>
 {{template "footer" .}}
 {{end}}

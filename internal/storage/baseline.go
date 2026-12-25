@@ -2,6 +2,7 @@ package storage
 
 import (
 	"cmp"
+	"context"
 	"database/sql"
 	"fmt"
 	"log/slog"
@@ -24,6 +25,10 @@ CREATE TABLE guild_modules (guild TEXT NOT NULL, module TEXT NOT NULL, enabled I
 CREATE TABLE allowed_roles (guild TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY(guild, role));
 CREATE TABLE log_channels (guild TEXT NOT NULL, log_type TEXT NOT NULL, channel TEXT NOT NULL, PRIMARY KEY(guild, log_type));`
 
+const coreV2 = `
+CREATE TABLE guild_module_restrictions (guild TEXT NOT NULL, module TEXT NOT NULL, restricted INTEGER NOT NULL CHECK(restricted IN (0,1)), PRIMARY KEY(guild,module));
+CREATE TABLE guild_module_restriction_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL, changed_at TEXT NOT NULL, guild TEXT NOT NULL, module TEXT NOT NULL, was_restricted INTEGER NOT NULL CHECK(was_restricted IN (0,1)), is_restricted INTEGER NOT NULL CHECK(is_restricted IN (0,1)));`
+
 // InstalledDatabaseStatus checks exactly the migration versions used by Open.
 func InstalledDatabaseStatus(path string) (string, error) {
 	_, supported, err := migrationCatalog(installedMigrations())
@@ -34,7 +39,7 @@ func InstalledDatabaseStatus(path string) (string, error) {
 }
 
 func migrationCatalog(features []Migrations) ([]Migrations, map[string]int64, error) {
-	owners := append([]Migrations{{Module: "core", Steps: []string{coreV1}}}, features...)
+	owners := append([]Migrations{{Module: "core", Steps: []string{coreV1, coreV2}}}, features...)
 	slices.SortFunc(owners[1:], func(a, b Migrations) int { return cmp.Compare(a.Module, b.Module) })
 
 	supported := make(map[string]int64, len(owners))
@@ -84,7 +89,14 @@ func OpenBaseline(path string, features ...Migrations) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	store := &Store{db: db}
+	restrictions, err := store.GuildModuleRestrictions(context.Background())
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("load owner restrictions: %w", err)
+	}
+	store.ownerPolicy.Store(&restrictionSnapshot{groups: restrictions})
+	return store, nil
 }
 
 func installBaseline(db *sql.DB, path string, owners []Migrations, supported map[string]int64) error {
