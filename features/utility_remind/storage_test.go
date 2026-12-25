@@ -16,9 +16,6 @@ func openRepo(t *testing.T, path string) (*repository, *storage.Store) {
 		t.Fatal(err)
 	}
 	r := &repository{db: s.SQL()}
-	if err = r.migrate(context.Background()); err != nil {
-		t.Fatal(err)
-	}
 	return r, s
 }
 func TestPersistIsolationLeaseAndRetry(t *testing.T) {

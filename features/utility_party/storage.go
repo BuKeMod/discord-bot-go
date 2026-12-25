@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"personal-discord-bot/features/utility_party/schema"
 	"personal-discord-bot/internal/storage"
 )
 
@@ -47,44 +48,12 @@ func (p Party) accepting(now int64) bool {
 	return (p.Status == "open" || p.Status == "full") && (p.ExpiresAt == 0 || p.ExpiresAt > now)
 }
 
-const schemaV1 = `
-CREATE TABLE IF NOT EXISTS utility_parties (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    guild_id TEXT NOT NULL,
-    channel_id TEXT NOT NULL,
-    message_id TEXT NOT NULL DEFAULT '',
-    host_id TEXT NOT NULL,
-    game TEXT NOT NULL,
-    max_players INTEGER NOT NULL DEFAULT 5,
-    target_time TEXT NOT NULL DEFAULT '',
-    note TEXT NOT NULL DEFAULT '',
-    created_at INTEGER NOT NULL,
-    expires_at INTEGER NOT NULL,
-    status TEXT NOT NULL DEFAULT 'open'
-);
-CREATE INDEX IF NOT EXISTS idx_utility_parties_msg ON utility_parties(message_id);
-CREATE INDEX IF NOT EXISTS idx_utility_parties_status ON utility_parties(status, expires_at);
-
-CREATE TABLE IF NOT EXISTS utility_party_members (
-    party_id INTEGER NOT NULL,
-    user_id TEXT NOT NULL,
-    role TEXT NOT NULL DEFAULT 'main',
-    joined_at INTEGER NOT NULL,
-    PRIMARY KEY (party_id, user_id)
-);
-CREATE INDEX IF NOT EXISTS idx_utility_party_members_party ON utility_party_members(party_id, role, joined_at);
-CREATE TABLE IF NOT EXISTS utility_party_card_updates (party_id INTEGER PRIMARY KEY);
-CREATE TRIGGER IF NOT EXISTS utility_party_queue_card AFTER UPDATE OF status,host_id ON utility_parties
-WHEN NEW.message_id<>'' BEGIN
- INSERT OR IGNORE INTO utility_party_card_updates(party_id) VALUES (NEW.id);
-END;`
-
 func Migrations() storage.Migrations {
-	return storage.Migrations{Module: moduleID, Steps: []string{schemaV1}}
+	return storage.Migrations{Module: schema.ID, Steps: schema.Steps()}
 }
 
-func (r *repository) migrate(ctx context.Context) error {
-	_, err := r.db.ExecContext(ctx, schemaV1+`
+func (r *repository) repairHosts(ctx context.Context) error {
+	_, err := r.db.ExecContext(ctx, `
 UPDATE utility_parties AS p SET host_id=COALESCE((SELECT m.user_id FROM utility_party_members m
  WHERE m.party_id=p.id ORDER BY m.role,m.joined_at,m.user_id LIMIT 1),p.host_id)
  WHERE p.status IN ('open','full') AND NOT EXISTS (SELECT 1 FROM utility_party_members m WHERE m.party_id=p.id AND m.user_id=p.host_id);

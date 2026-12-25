@@ -21,9 +21,7 @@ func TestDatabaseMaintenanceBackupRestorePreservesFeatureData(t *testing.T) {
 		`INSERT INTO welcome(guild,channel,message) VALUES('g1','c1','hello')`,
 		`INSERT INTO ticket_config(guild,category,support_role,ticket_counter) VALUES('g1','cat','role',7)`,
 		`INSERT INTO tickets(channel_id,guild,owner_id,ticket_num,status,created_at) VALUES('ticket1','g1','owner',7,'open',123)`,
-		`CREATE TABLE voice_activity(guild TEXT NOT NULL,user TEXT NOT NULL,total_seconds INTEGER NOT NULL,last_active INTEGER NOT NULL,PRIMARY KEY(guild,user))`,
 		`INSERT INTO voice_activity VALUES('g1','member',3600,456)`,
-		`CREATE TABLE utility_remind_jobs(id TEXT PRIMARY KEY,guild TEXT NOT NULL,user TEXT NOT NULL,message TEXT NOT NULL,due INTEGER NOT NULL,next_attempt INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'pending',lease_until INTEGER NOT NULL DEFAULT 0)`,
 		`INSERT INTO utility_remind_jobs(id,guild,user,message,due,next_attempt) VALUES('rem1','g1','member','remind me',789,789)`,
 	}
 	for _, statement := range statements {

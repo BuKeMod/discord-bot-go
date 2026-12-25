@@ -9,12 +9,13 @@ import (
 	"time"
 
 	"github.com/bwmarrin/discordgo"
+	"personal-discord-bot/features/voice_activity/schema"
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/featureutil"
 	"personal-discord-bot/internal/storage"
 )
 
-const moduleID = "Voice_activity"
+const moduleID = schema.ID
 
 type activeUser struct {
 	guildID   string
@@ -58,9 +59,6 @@ func New(d feature.Dependencies) feature.Module {
 		Intents: discordgo.IntentsGuildVoiceStates,
 		Start: func(ctx context.Context, s *discordgo.Session) error {
 			if m.Store != nil {
-				if err := m.migrate(ctx); err != nil {
-					return err
-				}
 				m.done = make(chan struct{})
 				go func() {
 					defer close(m.done)
@@ -119,23 +117,8 @@ func New(d feature.Dependencies) feature.Module {
 	}
 }
 
-const schemaV1 = `
-CREATE TABLE IF NOT EXISTS voice_activity (
-    guild TEXT NOT NULL,
-    user TEXT NOT NULL,
-    total_seconds INTEGER NOT NULL DEFAULT 0,
-    last_active INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY(guild, user)
-);
-CREATE INDEX IF NOT EXISTS idx_voice_activity_top ON voice_activity(guild, total_seconds DESC);`
-
 func Migrations() storage.Migrations {
-	return storage.Migrations{Module: moduleID, Steps: []string{schemaV1}}
-}
-
-func (m *module) migrate(ctx context.Context) error {
-	_, err := m.Store.SQL().ExecContext(ctx, schemaV1)
-	return err
+	return storage.Migrations{Module: schema.ID, Steps: schema.Steps()}
 }
 
 func (m *module) onVoiceStateUpdate(s *discordgo.Session, e *discordgo.VoiceStateUpdate) {

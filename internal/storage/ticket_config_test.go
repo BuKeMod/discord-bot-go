@@ -1,8 +1,6 @@
 package storage
 
 import (
-	"database/sql"
-	"fmt"
 	"path/filepath"
 	"testing"
 )
@@ -31,32 +29,6 @@ func TestTicketConfigPersistsDeliverySettingsAndCounter(t *testing.T) {
 	}
 	if got != cfg {
 		t.Fatalf("config after restart = %+v, want %+v", got, cfg)
-	}
-}
-
-func TestLegacyNoArchiveWithoutTicketsOrLogSurvivesMigration(t *testing.T) {
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "legacy.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	for index, migration := range migrations[:len(migrations)-2] {
-		if _, err := db.Exec(migration); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version=%d", index+1)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := db.Exec("INSERT INTO guild_modules VALUES ('old-guild','ticket_no_archive',1)"); err != nil {
-		t.Fatal(err)
-	}
-	if err := migrate(db); err != nil {
-		t.Fatal(err)
-	}
-	var policy string
-	if err := db.QueryRow("SELECT archive_policy FROM ticket_config WHERE guild='old-guild'").Scan(&policy); err != nil || policy != "no_archive" {
-		t.Fatalf("policy=%q err=%v", policy, err)
 	}
 }
 

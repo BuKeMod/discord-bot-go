@@ -1,82 +1,93 @@
-package storage
+package storage_test
 
 import (
+	"bytes"
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"personal-discord-bot/features"
+	"personal-discord-bot/internal/feature"
+	"personal-discord-bot/internal/storage"
 )
 
-func TestUpgradeLegacyCopyAndRestart(t *testing.T) {
-	dir := t.TempDir()
-	original := filepath.Join(dir, "old.db")
-	db, err := sql.Open("sqlite", original)
+func TestOpenInstallsCatalogBeforeFeatureStartAndRestarts(t *testing.T) {
+	registry, err := features.New(feature.Dependencies{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Exec(`CREATE TABLE guild_modules(guild TEXT NOT NULL,module TEXT NOT NULL,enabled INTEGER NOT NULL, PRIMARY KEY(guild,module));
- INSERT INTO guild_modules VALUES ('a','tickets',0),('b','tickets',1);
- CREATE TABLE tickets(channel_id TEXT PRIMARY KEY,guild TEXT NOT NULL,owner_id TEXT NOT NULL,ticket_num INTEGER NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL);
- INSERT INTO tickets VALUES('ch','a','owner',5,'open',1);`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(original)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "copy.db")
-	if err := os.WriteFile(path, data, 0600); err != nil {
-		t.Fatal(err)
-	}
+	expected := map[string]string{"core": "guild_modules", "ticket": "ticket_openings", "welcome": "welcome", "Mod_actions": "warns", "Voice_activity": "voice_activity", "Utility_party": "utility_parties", "Utility_remind": "utility_remind_jobs"}
+	path := filepath.Join(t.TempDir(), "nested", "bot.db")
 	for range 2 {
-		s, err := Open(path)
+		store, err := storage.Open(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for guild, want := range map[string]bool{"a": false, "b": true} {
-			got, err := s.ModuleEnabled(t.Context(), guild, "tickets")
-			if err != nil || got != want {
-				t.Fatalf("guild %s: %t %v", guild, got, err)
+		for owner, table := range expected {
+			if _, ok := registry.LookupFeature(owner); !ok && owner != "core" {
+				t.Fatalf("unregistered schema owner %s", owner)
+			}
+			var version int
+			if err := store.SQL().QueryRow("SELECT version FROM schema_migrations WHERE module=?", owner).Scan(&version); err != nil || version != 1 {
+				t.Fatalf("%s version=%d %v", owner, version, err)
+			}
+			if _, err := store.SQL().Exec("SELECT 1 FROM " + table + " LIMIT 0"); err != nil {
+				t.Fatal(err)
 			}
 		}
-		ticket, err := s.GetTicket(t.Context(), "ch")
-		if err != nil || ticket == nil || ticket.Guild != "a" || ticket.TicketNum != 5 {
-			t.Fatalf("legacy ticket: %+v %v", ticket, err)
-		}
-		var version int
-		if err := s.SQL().QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != len(migrations) {
-			t.Fatalf("unexpected schema %d %v", version, err)
-		}
-		if err := s.Close(); err != nil {
+		if err := store.Close(); err != nil {
 			t.Fatal(err)
 		}
 	}
+	if backups, _ := filepath.Glob(path + ".pre-migration-*"); len(backups) != 0 {
+		t.Fatalf("unexpected snapshots %v", backups)
+	}
 }
 
-func TestMigrationFailureRollsBackVersion(t *testing.T) {
-	db, err := sql.Open("sqlite", ":memory:")
+func TestOpenRejectsIncompatibleDatabaseBeforeWriting(t *testing.T) {
+	legacy, err := os.ReadFile(filepath.Join("..", "..", "features", "utility_ticket", "testdata", "v1.0.0.sql"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-	if _, err := db.Exec("CREATE TABLE ticket_archives (legacy TEXT)"); err != nil {
-		t.Fatal(err)
-	}
-	if err := migrate(db); err == nil {
-		t.Fatal("schema conflict was ignored")
-	}
-	var version int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 0 {
-		t.Fatalf("version after rollback: %d %v", version, err)
-	}
-	if _, err := db.Exec("PRAGMA user_version=9999"); err != nil {
-		t.Fatal(err)
-	}
-	if err := migrate(db); err == nil {
-		t.Fatal("newer schema accepted")
+	const history = "PRAGMA user_version=1; CREATE TABLE schema_migrations(module TEXT,version INTEGER, PRIMARY KEY(module,version)); INSERT INTO schema_migrations VALUES('core',1);"
+	for name, fixture := range map[string]string{
+		"legacy v1.0.0":      string(legacy),
+		"legacy unversioned": "CREATE TABLE old(data)",
+		"legacy collision":   "PRAGMA user_version=1; CREATE TABLE guild_modules(data)",
+		"core":               history + "INSERT INTO schema_migrations VALUES('core',2)",
+		"ticket":             history + "INSERT INTO schema_migrations VALUES('ticket',1),('ticket',2)",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "bot.db")
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(fixture); err != nil {
+				t.Fatal(err)
+			}
+			db.Close()
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := storage.Open(path)
+			if store != nil {
+				store.Close()
+				t.Fatal("incompatible database accepted")
+			}
+			if err == nil || !strings.Contains(err.Error(), strings.Fields(name)[0]) {
+				t.Fatalf("wrong diagnostic: %v", err)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("source changed: %v", err)
+			}
+			if backups, _ := filepath.Glob(path + ".pre-migration-*"); len(backups) != 0 {
+				t.Fatalf("unexpected snapshots %v", backups)
+			}
+		})
 	}
 }

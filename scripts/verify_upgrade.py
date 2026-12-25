@@ -1,7 +1,7 @@
-"""Rehearse v1.0.0 migration and rollback in isolation with a native package."""
-import hashlib
+"""Reject legacy databases and verify a fresh baseline using the native package."""
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -30,50 +30,43 @@ def verify(candidate, temp):
     with zipfile.ZipFile(archive) as source:
         source.extractall(old)
     bot = temp / candidate.name
+    shutil.copy2(candidate, bot)
     db = temp / "data/bot.db"
     db.parent.mkdir()
     config = temp / ".env"
-    config.write_bytes(b"DISCORD_TOKEN=fixture\nDISCORD_GUILD_ID=123456789012345678\n")
-    run("go", "build", "-buildvcs=false", "-ldflags=-X main.releaseVersion=v1.0.0",
-        "-o", bot, ".", cwd=old)
+    config.write_bytes(b"DISCORD_TOKEN=fixture\n")
     (old / "fixture.go").write_bytes((ROOT / "scripts/testdata/legacy.go").read_bytes())
     run("go", "run", "fixture.go", db, cwd=old)
 
-    def snapshot():
-        return [hashlib.sha256(p.read_bytes()).digest() for p in (bot, config, db)]
+    def probe(path):
+        return [bot, "-check", "-env-file", config, "-probe-db", path]
 
-    original = snapshot()
-    run("go", "run", "./scripts/testdata/upgrade.go", bot, candidate)
-    require(bot.read_bytes() == candidate.read_bytes(), "new binary missing")
-    run(bot, "--data-dir", temp, "-check", cwd=temp)
-    conn = sqlite3.connect(db)
-    try:
-        def rows(query):
-            return conn.execute(query).fetchall()
-        require(
-            rows(
-                "SELECT guild, category, support_role, ticket_counter, panel_channel_id, "
-                "transcript_channel_id, log_channel_id, archive_policy, send_owner_copy "
-                "FROM ticket_config"
-            ) == [("g", "category", "support", 1, "", "archive", "", "guild", 1)],
-            "ticket settings and migrated transcript policy",
-        )
-        require(rows("SELECT channel_id,status FROM tickets") == [("room", "open")], "ticket state")
-        require(rows("SELECT channel FROM log_channels WHERE log_type='ticket'") == [("archive",)], "log")
-        require(rows("SELECT message_id,user_id FROM utility_parties p JOIN utility_party_members m "
-                     "ON p.id=m.party_id") == [("card", "owner")], "party membership")
-        require(rows("SELECT guild,total_seconds FROM voice_activity ORDER BY guild") ==
-                [("g", 120), ("other", 45)], "voice totals")
-        conn.execute("UPDATE voice_activity SET total_seconds=999 WHERE guild='g'")
-        conn.commit()
-    finally:
-        conn.close()
-    config.write_bytes(config.read_bytes() + b"BOT_STATUS=changed\n")
-    run(bot, "--data-dir", temp, "rollback", "--yes", cwd=temp)
-    require(snapshot() == original, "rollback changed binary, config or DB")
-    require(b"v1.0.0" in run(bot, "-version", cwd=temp), "restored executable unusable")
-    run(bot, "-check", "-env-file", config, cwd=temp)
-    print("v1.0.0 data, migration, binary/config/database rollback OK")
+    def rejected(path, reason=b"legacy"):
+        previous = path.read_bytes()
+        result = subprocess.run(probe(path), cwd=temp, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=60)
+        require(path.read_bytes() == previous, f"modified incompatible database {path.name}")
+        require(result.returncode != 0 and reason in result.stdout.lower(),
+                f"expected {reason!r} rejection for {path.name}: {result.stdout!r}")
+
+    rejected(db)
+    collision = temp / "collision.db"
+    with sqlite3.connect(collision) as conn:
+        conn.executescript("PRAGMA user_version=1; CREATE TABLE legacy(id INTEGER);")
+    conn.close()
+    rejected(collision)
+
+    fresh = temp / "fresh.db"
+    run(*probe(fresh), cwd=temp)
+    state = run(bot, "status", "-db", fresh, cwd=temp)
+    require(b"supported" in state and b"core" in state, "missing baseline")
+    run(*probe(fresh), cwd=temp)
+    require(run(bot, "status", "-db", fresh, cwd=temp) == state, "restart changed history")
+    with sqlite3.connect(fresh) as conn:
+        conn.execute("INSERT INTO schema_migrations(module,version) VALUES('core',9999)")
+    conn.close()
+    rejected(fresh, b"newer")
+    print("v1.0.0, colliding version and newer Core rejected unchanged, baseline restart OK")
 
 
 if __name__ == "__main__":

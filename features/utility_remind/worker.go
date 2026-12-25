@@ -13,9 +13,6 @@ func (w *service) start(ctx context.Context, s *discordgo.Session) error {
 	if w.repo == nil {
 		return fmt.Errorf("remind requires SQLite")
 	}
-	if err := w.repo.migrate(ctx); err != nil {
-		return err
-	}
 	w.done = make(chan struct{})
 	go func() {
 		defer close(w.done)

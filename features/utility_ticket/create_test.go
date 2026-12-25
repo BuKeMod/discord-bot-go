@@ -1,12 +1,10 @@
 package utility_ticket
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -26,22 +24,19 @@ type creationTransport struct {
 
 func TestRepostTicketPanelPreservesOmittedSettings(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "existing.db")
-	schema, err := os.ReadFile("testdata/v1.0.0.sql")
+	seed, err := storage.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacy, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = legacy.Exec(string(schema) + `
-		INSERT INTO ticket_config VALUES ('g','legacy-category','legacy-role',1);
+	_, err = seed.SQL().Exec(`
+		INSERT INTO ticket_config(guild,category,support_role,ticket_counter,transcript_channel_id,archive_policy,send_owner_copy)
+ VALUES ('g','legacy-category','legacy-role',1,'private-log','guild',1);
 		INSERT INTO tickets VALUES ('old-room','g','old-owner',1,'open',123);
 		INSERT INTO guild_modules VALUES ('other','tickets',0);
 		INSERT INTO log_channels VALUES ('g','ticket','private-log');`)
-	closeErr := legacy.Close()
+	closeErr := seed.Close()
 	if err != nil || closeErr != nil {
-		t.Fatalf("seed v1.0.0: %v, close: %v", err, closeErr)
+		t.Fatalf("seed baseline: %v, close: %v", err, closeErr)
 	}
 	store, err := storage.Open(path)
 	if err != nil {

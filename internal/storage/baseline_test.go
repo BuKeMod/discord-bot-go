@@ -134,22 +134,95 @@ func TestBaselineRejectsDuplicateOwnerOnRestart(t *testing.T) {
 	}
 }
 
-func TestBaselineDoesNotUpgradeExistingDatabase(t *testing.T) {
+func TestUpgradeSnapshotsExistingDatabaseAndPreservesData(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bot.db")
 	store, err := storage.OpenBaseline(path, remind.Migrations())
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err = store.SQL().Exec("INSERT INTO guild_modules VALUES('g','tickets',1)"); err != nil {
+		t.Fatal(err)
+	}
 	store.Close()
 	next := remind.Migrations()
-	next.Steps = append(next.Steps, "CREATE TABLE future(id INTEGER)")
-	if store, err = storage.OpenBaseline(path, next); err == nil {
-		store.Close()
-		t.Fatal("unexpected upgrade of an existing database")
+	next.Steps = append(next.Steps, "UPDATE guild_modules SET enabled=0")
+	store, err = storage.OpenBaseline(path, next)
+	if err != nil {
+		t.Fatal(err)
 	}
-	store, err = storage.OpenBaseline(path, remind.Migrations())
+	defer store.Close()
+	if on, err := store.ModuleEnabled(t.Context(), "g", "tickets"); err != nil || on {
+		t.Fatalf("after migration: %v %v", on, err)
+	}
+	snapshots, err := filepath.Glob(path + ".pre-migration-*.bak")
+	if err != nil || len(snapshots) != 1 {
+		t.Fatalf("snapshots: %v %v", snapshots, err)
+	}
+	restored := filepath.Join(t.TempDir(), "restored.db")
+	if err := storage.RestoreDatabase(snapshots[0], restored); err != nil {
+		t.Fatal(err)
+	}
+	old, err := storage.OpenBaseline(restored, remind.Migrations())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	if on, err := old.ModuleEnabled(t.Context(), "g", "tickets"); err != nil || !on {
+		t.Fatalf("before migration: %v %v", on, err)
+	}
+}
+
+func TestOpenDoesNotMigrateWhenSnapshotIntegrityCheckFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bot.db")
+	store, err := storage.OpenBaseline(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.SQL().Exec("PRAGMA ignore_check_constraints=ON; CREATE TABLE invalid(x INTEGER CHECK(x>0)); INSERT INTO invalid VALUES(-1)")
 	if err != nil {
 		t.Fatal(err)
 	}
 	store.Close()
+	if store, err := storage.Open(path); err == nil {
+		store.Close()
+		t.Fatal("migrated despite broken snapshot source")
+	} else if !strings.Contains(err.Error(), "integrity check") {
+		t.Fatal(err)
+	}
+	status, err := storage.InstalledDatabaseStatus(path)
+	if err != nil || status != "supported (user_version=1)\n\"core\" recorded=1 supported=1" {
+		t.Fatalf("after failed backup: %s %v", status, err)
+	}
+}
+
+func TestUpgradeRollsBackEarlierOwnerDataSchemaAndHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bot.db")
+	store, err := storage.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetModuleEnabled(t.Context(), "g", "tickets", true); err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+	next := remind.Migrations()
+	next.Steps = append(next.Steps, "UPDATE guild_modules SET enabled=0; CREATE TABLE extra(id INTEGER)")
+	broken := storage.Migrations{Module: "Z", Steps: []string{"INSERT INTO missing_table VALUES(1)"}}
+	if store, err := storage.OpenBaseline(path, broken, next); err == nil {
+		store.Close()
+		t.Fatal("ignored failed migration")
+	} else if !strings.Contains(err.Error(), "Z version 1") {
+		t.Fatal(err)
+	}
+	store, err = storage.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if on, err := store.ModuleEnabled(t.Context(), "g", "tickets"); err != nil || !on {
+		t.Fatalf("lost ticket setting: %v %v", on, err)
+	}
+	if _, err = store.SQL().Exec("CREATE TABLE extra(id INTEGER)"); err != nil {
+		t.Fatalf("schema not rolled back: %v", err)
+	}
 }

@@ -22,9 +22,6 @@ func TestLegacyPartyButtonsAfterDatabaseReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := &repository{db: first.SQL()}
-	if err := repo.migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
 	partyID, err := repo.createParty(ctx, &Party{
 		GuildID: "legacy-guild", ChannelID: "legacy-room", HostID: "host", Game: "test",
 		MaxPlayers: 3, Status: "open", ExpiresAt: time.Now().Add(time.Hour).Unix(),

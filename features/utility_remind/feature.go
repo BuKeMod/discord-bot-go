@@ -4,14 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/bwmarrin/discordgo"
-	"personal-discord-bot/internal/feature"
-	u "personal-discord-bot/internal/featureutil"
 	"strings"
 	"time"
+
+	"github.com/bwmarrin/discordgo"
+	"personal-discord-bot/features/utility_remind/schema"
+	"personal-discord-bot/internal/feature"
+	u "personal-discord-bot/internal/featureutil"
 )
 
-const moduleID = "Utility_remind"
+const moduleID = schema.ID
 
 type service struct {
 	repo  *repository

@@ -71,3 +71,29 @@ func TestRejectInvalidFeatureNames(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoverSchemaOnlyForInstalledFeatures(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "features", "fun_roll")
+	if err := os.MkdirAll(filepath.Join(dir, "schema"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	feature := filepath.Join(dir, "feature.go")
+	if err := os.WriteFile(feature, []byte("package roll"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, installed := range []bool{true, false} {
+		if !installed {
+			if err := os.Remove(feature); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := generate(root); err != nil {
+			t.Fatal(err)
+		}
+		body, err := os.ReadFile(filepath.Join(root, "internal", "storage", "catalog_generated.go"))
+		if err != nil || strings.Contains(string(body), "features/fun_roll/schema") != installed {
+			t.Fatalf("installed=%t: %s %v", installed, body, err)
+		}
+	}
+}

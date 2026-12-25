@@ -17,10 +17,6 @@ func TestVoiceTotalsSurviveOpeningExistingDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := &module{Dependencies: structDependencies(initial)}
-	if err := first.migrate(t.Context()); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := initial.SQL().Exec("INSERT INTO voice_activity VALUES ('g','u',120,123)"); err != nil {
 		t.Fatal(err)
 	}
@@ -33,9 +29,6 @@ func TestVoiceTotalsSurviveOpeningExistingDatabase(t *testing.T) {
 	}
 	defer reopened.Close()
 	upgraded := &module{Dependencies: structDependencies(reopened), pending: make(map[string]pendingDuration)}
-	if err := upgraded.migrate(t.Context()); err != nil {
-		t.Fatal(err)
-	}
 	if err := upgraded.saveDuration("g", "u", 30, 456); err != nil {
 		t.Fatal(err)
 	}
@@ -52,9 +45,6 @@ func voiceModule(t *testing.T) (*module, *storage.Store) {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	m := &module{Dependencies: structDependencies(s), active: make(map[string]activeUser), pending: make(map[string]pendingDuration)}
-	if err := m.migrate(context.Background()); err != nil {
-		t.Fatal(err)
-	}
 	return m, s
 }
 

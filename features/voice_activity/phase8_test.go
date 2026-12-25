@@ -15,11 +15,6 @@ func TestPhase8ReopenedVoiceTotalsContinueThroughEventsWithoutDuplicationOrGuild
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldModule := &module{Dependencies: structDependencies(oldStore)}
-	if err := oldModule.migrate(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	// Seed the schema and totals written by v1.0.0 before reopening as the new version.
 	for _, row := range []struct {
 		guild string
 		user  string
@@ -45,9 +40,6 @@ func TestPhase8ReopenedVoiceTotalsContinueThroughEventsWithoutDuplicationOrGuild
 		Dependencies: structDependencies(newStore),
 		active:       make(map[string]activeUser),
 		pending:      make(map[string]pendingDuration),
-	}
-	if err := upgraded.migrate(t.Context()); err != nil {
-		t.Fatal(err)
 	}
 
 	// Rejoin after process restart, then leave through the actual event handler.

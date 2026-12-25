@@ -1,10 +1,8 @@
 package utility_ticket
 
 import (
-	"database/sql"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -66,28 +64,24 @@ func (d *phase8Transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
 }
 
-// Regresses the v1.0.0 database upgrade through the real panel, create, and close
-// interactions. Reposting a panel must preserve existing configuration and ticket
+// Reposting a panel must preserve existing configuration and ticket
 // history; closing archives the conversation without deleting the channel.
-func TestPhase8LegacyTicketPanelOpenClosePreservesPersistedState(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "legacy.db")
-	schema, err := os.ReadFile("testdata/v1.0.0.sql")
+func TestPhase8ReopenedTicketPanelOpenClosePreservesPersistedState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "existing.db")
+	seed, err := storage.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacy, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = legacy.Exec(string(schema) + `
-INSERT INTO ticket_config VALUES ('g','legacy-category','legacy-role',7);
+	_, err = seed.SQL().Exec(`
+INSERT INTO ticket_config(guild,category,support_role,ticket_counter,transcript_channel_id,archive_policy,send_owner_copy)
+ VALUES ('g','legacy-category','legacy-role',7,'log','guild',1);
 INSERT INTO tickets VALUES ('old-ticket','g','old-owner',7,'open',123);
 INSERT INTO guild_modules VALUES ('g','tickets',1);
 INSERT INTO guild_modules VALUES ('g','ticket_transcripts',1);
 INSERT INTO log_channels VALUES ('g','ticket','log');`)
-	closeErr := legacy.Close()
+	closeErr := seed.Close()
 	if err != nil || closeErr != nil {
-		t.Fatalf("seed legacy DB: %v (close %v)", err, closeErr)
+		t.Fatalf("seed baseline: %v (close %v)", err, closeErr)
 	}
 	store, err := storage.Open(path)
 	if err != nil {

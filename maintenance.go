@@ -8,8 +8,6 @@ import (
 	"io"
 	"os"
 
-	"personal-discord-bot/features"
-	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/storage"
 )
 
@@ -43,16 +41,7 @@ func databaseStatus(args []string, out io.Writer) error {
 	if flags.Parse(args) != nil || flags.NArg() != 0 || *path == "" {
 		return errors.New("usage: status -db PATH")
 	}
-	registry, err := features.New(feature.Dependencies{})
-	if err != nil {
-		return err
-	}
-	// The initial baseline starts each installed owner at version 1.
-	versions := map[string]int64{"core": 1}
-	for _, m := range registry.Catalog() {
-		versions[m.Descriptor.ID] = 1
-	}
-	status, err := storage.DatabaseStatus(*path, versions)
+	status, err := storage.InstalledDatabaseStatus(*path)
 	if err != nil {
 		return err
 	}

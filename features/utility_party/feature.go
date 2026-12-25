@@ -10,11 +10,12 @@ import (
 	"unicode/utf16"
 
 	"github.com/bwmarrin/discordgo"
+	"personal-discord-bot/features/utility_party/schema"
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/featureutil"
 )
 
-const moduleID = "Utility_party"
+const moduleID = schema.ID
 
 type handler struct {
 	feature.Dependencies
@@ -40,7 +41,7 @@ func New(d feature.Dependencies) feature.Module {
 			}
 			h.repo = &repository{db: h.Store.SQL()}
 			h.worker = &worker{repo: h.repo, store: h.Store, botID: h.BotID}
-			if err := h.repo.migrate(ctx); err != nil {
+			if err := h.repo.repairHosts(ctx); err != nil {
 				return err
 			}
 			return h.worker.start(ctx, s)

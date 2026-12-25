@@ -4,8 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"os"
-	"path/filepath"
 	"sync"
 
 	_ "modernc.org/sqlite"
@@ -25,39 +23,9 @@ type Store struct {
 type Welcome struct{ Channel, Message string }
 
 func Open(path string) (*Store, error) {
-	info, statErr := os.Stat(path)
-	existingDatabase := statErr == nil && info.Size() > 0
-	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-		return nil, statErr
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return nil, err
-	}
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	_, err = db.Exec(`PRAGMA busy_timeout=5000;
- PRAGMA journal_mode=WAL;
-`)
-	if err == nil {
-		var version int
-		err = db.QueryRow("PRAGMA user_version").Scan(&version)
-		if err == nil && existingDatabase && version < len(migrations) {
-			err = SnapshotBeforeMigration(path)
-		}
-	}
-	if err == nil {
-		err = migrate(db)
-	}
-	if err != nil {
-		db.Close()
-		return nil, err
-	}
-	return &Store{db: db}, nil
+	return OpenBaseline(path, installedMigrations()...)
 }
+
 func (s *Store) Close() error { return s.db.Close() }
 
 // ConfigureGuilds installs process-wide guild and group access rules. Call once before serving.

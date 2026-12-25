@@ -2,7 +2,6 @@ package utility_party
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,7 +13,6 @@ import (
 	"unicode/utf16"
 
 	"github.com/bwmarrin/discordgo"
-	_ "modernc.org/sqlite"
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/storage"
 )
@@ -31,9 +29,6 @@ func TestExistingPartyButtonAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &repository{db: first.SQL()}
-	if err := r.migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
 	id, err := r.createParty(ctx, &Party{GuildID: "old-guild", HostID: "host", ChannelID: "room", Game: "test",
 		MaxPlayers: 3, Status: "open", ExpiresAt: time.Now().Add(time.Hour).Unix()})
 	if err != nil {
@@ -84,9 +79,6 @@ func TestPartyWorkerHonorsScopeAndRetriesCardEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &repository{db: s.SQL()}
-	if err := r.migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
 	ids := map[string]int64{}
 	for _, guild := range []string{"allowed", "paused", "denied"} {
 		id, err := r.createParty(ctx, &Party{GuildID: guild, ChannelID: guild, MessageID: "card", HostID: "host", Status: "open", Game: "@everyone <@intruder>", MaxPlayers: 1, TargetTime: "soon", ExpiresAt: time.Now().Unix() - 1})
@@ -150,9 +142,6 @@ func TestOnlyReservesRemainAfterHostLeaves(t *testing.T) {
 	defer s.Close()
 	r := &repository{db: s.SQL()}
 	ctx := t.Context()
-	if err := r.migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
 	id, err := r.createParty(ctx, &Party{GuildID: "g", HostID: "host", Status: "open", MaxPlayers: 5})
 	if err != nil {
 		t.Fatal(err)
@@ -188,9 +177,6 @@ func TestPublishingPartyRecoversCardFromDiscord(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &repository{db: s.SQL()}
-	if err := r.migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
 	id, err := r.createParty(ctx, &Party{GuildID: "g", ChannelID: "room", HostID: "host", Status: "publishing", MaxPlayers: 5})
 	if err != nil {
 		t.Fatal(err)
@@ -247,9 +233,6 @@ func TestTerminalPartyCannotReopenAndHostInsertIsAtomic(t *testing.T) {
 	defer s.Close()
 	r := &repository{db: s.SQL()}
 	ctx := t.Context()
-	if err := r.migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
 	p := &Party{GuildID: "g", ChannelID: "c", HostID: "host", MaxPlayers: 3, Status: "open", ExpiresAt: time.Now().Add(time.Hour).Unix()}
 	id, err := r.createParty(ctx, p)
 	if err != nil {
@@ -301,18 +284,15 @@ func TestParseGameTime(t *testing.T) {
 }
 
 func TestPartyStorage(t *testing.T) {
-	db, err := sql.Open("sqlite", ":memory:")
+	store, err := storage.Open(filepath.Join(t.TempDir(), "party.db"))
 	if err != nil {
-		t.Fatalf("failed to open in-memory sqlite: %v", err)
+		t.Fatal(err)
 	}
-	defer db.Close()
+	defer store.Close()
+	db := store.SQL()
 
 	repo := &repository{db: db}
 	ctx := context.Background()
-
-	if err := repo.migrate(ctx); err != nil {
-		t.Fatalf("migrate failed: %v", err)
-	}
 
 	now := time.Now().Unix()
 	p := &Party{

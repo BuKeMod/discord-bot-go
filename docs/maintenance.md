@@ -70,7 +70,7 @@ bash scripts/update.sh --config .env
 
 ## ตรวจความเข้ากันได้ก่อนเปลี่ยนฐาน
 
-เรียก `discord-bot status -db PATH` กับไฟล์ SQLite ที่มีอยู่เพื่อตรวจรุ่นแบบอ่านอย่างเดียว คำสั่งนี้เทียบกับ Baseline ใหม่ที่กำลังทดสอบ (รุ่น 1 สำหรับ Core และแต่ละ Feature ที่ติดตั้ง) การเปิดบอทตามปกติยังใช้ schema เดิม
+เรียก `discord-bot status -db PATH` กับไฟล์ SQLite ที่มีอยู่เพื่อตรวจรุ่นแบบอ่านอย่างเดียว ตอนเปิดบอทระบบตรวจ Baseline และประวัติของ Core กับทุก Feature ที่ติดตั้งก่อนเริ่มให้บริการ ถ้าต้องปรับฐานที่รองรับ ระบบจะสำรองและตรวจสำเนาก่อนเปลี่ยน schema
 
 - `empty` คือฐานว่าง ส่วน `supported` หมายถึงประวัติรุ่นที่ตรวจพบอยู่ในช่วงที่รองรับ หากพบ `not installed` ให้ตรวจรายการ Feature ที่ถอดออกและเก็บข้อมูลเดิมไว้
 - `legacy` หมายถึงฐานเดิมที่ไม่ตรงกับ Baseline ใหม่ แม้เลขรุ่นอาจตรงกัน สำรองและตรวจสำเนาก่อนใช้ฐานใหม่แยกไฟล์
@@ -123,7 +123,7 @@ $copy = Join-Path $data 'backups\before-reset.db'
 .\discord-bot-windows-amd64.exe rollback --yes
 ```
 
-สำหรับ service ใช้ `sudo discord-bot rollback --yes`. ระบบเก็บชุดก่อนย้อนใน `backups/versions` ใต้โฟลเดอร์ข้อมูล หรือ `/opt/discord-bot/rollback` บน service หากย้อนถึง v1.0.0 ใช้ `sudo bash /opt/discord-bot/scripts/update.sh --rollback --yes` เมื่อต้องการสลับกลับ
+สำหรับ service ใช้ `sudo discord-bot rollback --yes` ระบบเก็บชุดก่อนย้อนใน `backups/versions` ใต้โฟลเดอร์ข้อมูล หรือ `/opt/discord-bot/rollback` บน service ตรวจว่ารุ่นโปรแกรม การตั้งค่า และฐานมาจากชุดเดียวกันเสมอ
 
 ## Ticket และข้อมูลลับ
 
