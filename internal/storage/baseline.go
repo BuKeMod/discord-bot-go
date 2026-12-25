@@ -26,7 +26,7 @@ func OpenBaseline(path string, features ...Migrations) (*Store, error) {
 	owners := append([]Migrations{{Module: "core", Steps: []string{coreV1}}}, features...)
 	slices.SortFunc(owners[1:], func(a, b Migrations) int { return cmp.Compare(a.Module, b.Module) })
 
-	db, err := sql.Open("sqlite", path)
+	db, err := openDatabaseFile(path, "rwc")
 	if err != nil {
 		return nil, err
 	}

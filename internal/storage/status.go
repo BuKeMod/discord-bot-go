@@ -47,7 +47,7 @@ func databaseStatus(tx *sql.Tx, supported, history map[string]int64) (string, er
 		return "", fmt.Errorf("legacy or incompatible database (user_version=%d, supported=%d): use backup -db PATH -out NEW_PATH and verify the copy before starting with a new database", version, BaselineGeneration)
 	}
 	future := version > BaselineGeneration
-	rows, err := tx.Query(`SELECT module,min(version),max(version) FROM schema_migrations GROUP BY module ORDER BY module`)
+	rows, err := tx.Query(`SELECT module,min(version),max(version),count(DISTINCT version) FROM schema_migrations GROUP BY module ORDER BY module`)
 	if err != nil {
 		if future {
 			return "", fmt.Errorf("newer baseline (user_version=%d, supported=%d): %s: %w", version, BaselineGeneration, recovery, err)
@@ -56,11 +56,11 @@ func databaseStatus(tx *sql.Tx, supported, history map[string]int64) (string, er
 	}
 	defer rows.Close()
 	var details strings.Builder
-	var core, newer bool
+	var core, newer, incomplete bool
 	for rows.Next() {
 		var owner string
-		var first, recorded int64
-		if err := rows.Scan(&owner, &first, &recorded); err != nil {
+		var first, recorded, count int64
+		if err := rows.Scan(&owner, &first, &recorded, &count); err != nil {
 			return "", fmt.Errorf("invalid migration history; verify a backup: %w", err)
 		}
 		if owner == "" || first <= 0 {
@@ -79,6 +79,10 @@ func databaseStatus(tx *sql.Tx, supported, history map[string]int64) (string, er
 			continue
 		}
 		fmt.Fprintf(&details, " supported=%d", limit)
+		if count != recorded {
+			incomplete = true
+			details.WriteString(" (incomplete migration history; verify a backup)")
+		}
 		if recorded > limit {
 			newer = true
 			details.WriteString(" (newer)")
@@ -95,6 +99,9 @@ func databaseStatus(tx *sql.Tx, supported, history map[string]int64) (string, er
 	}
 	if newer {
 		return "", fmt.Errorf("newer database (user_version=%d): %s%s", version, recovery, details.String())
+	}
+	if incomplete {
+		return "", fmt.Errorf("invalid migration history%s", details.String())
 	}
 	return fmt.Sprintf("supported (user_version=%d)%s", version, details.String()), nil
 }

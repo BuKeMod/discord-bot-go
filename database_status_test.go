@@ -38,6 +38,7 @@ func TestDatabaseStatus(t *testing.T) {
 		{"newer core", baseline + "INSERT INTO schema_migrations VALUES('core',2)", true, []string{"newer", "core", "recorded=2", "supported=1", "restore"}},
 		{"no core", baseline + "DELETE FROM schema_migrations", true, []string{"core", "backup"}},
 		{"invalid earlier version", baseline + "INSERT INTO schema_migrations VALUES('core',-1)", true, []string{"invalid", "core", "backup"}},
+		{"missing version", baseline + "INSERT INTO schema_migrations VALUES('core',3)", true, []string{"incomplete", "core", "recorded=3", "backup"}},
 		{"legacy collision", "PRAGMA user_version=1; CREATE TABLE old(data)", true, []string{"legacy", "user_version=1", "backup"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -2,6 +2,7 @@ package storage_test
 
 import (
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -14,6 +15,9 @@ import (
 
 func TestBaselineReminderRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bot.db")
+	if runtime.GOOS != "windows" {
+		path += "?baseline"
+	}
 	// This installed feature seeds the guild before Reminder is installed.
 	settings := storage.Migrations{Module: "Settings", Steps: []string{
 		"INSERT INTO guild_modules VALUES('guild','utility',1)",
