@@ -68,6 +68,10 @@ func TestDesktopDataDirectory(t *testing.T) {
 			if output, err := check("DISCORD_TOKEN=fixture"); err != nil || !strings.Contains(output, "selected.db") {
 				t.Fatalf("token override changed data directory: %v\n%s", err, output)
 			}
+			args = append(args, "-env-file=")
+			if output, err := check(); err != nil || !strings.Contains(output, "selected.db") {
+				t.Fatalf("empty env-file changed data directory: %v\n%s", err, output)
+			}
 			for path, data := range legacy {
 				if got, err := os.ReadFile(path); err != nil || string(got) != data {
 					t.Errorf("changed %s: %v", path, err)

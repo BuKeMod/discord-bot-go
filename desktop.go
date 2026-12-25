@@ -85,13 +85,24 @@ func launch(ctx context.Context, args []string) error {
 	case "status", "backup", "restore", "-version", "--version", "-health", "-help", "--help", "-h":
 		return run(ctx, args)
 	}
-	for _, arg := range args {
-		if strings.HasPrefix(strings.TrimLeft(arg, "-"), "env-file") {
-			return run(ctx, args)
-		}
-	}
 	if service {
 		return run(ctx, args)
+	}
+	// Package and service checks may supply a config relative to the caller.
+	// An empty flag must never select the caller's directory for bot data.
+	if !explicit && command == "-check" {
+		for i, arg := range args {
+			key, value, inline := strings.Cut(arg, "=")
+			if key != "-env-file" && key != "--env-file" {
+				continue
+			}
+			if !inline && i+1 < len(args) {
+				value = args[i+1]
+			}
+			if value != "" {
+				return run(ctx, args)
+			}
+		}
 	}
 	if !explicit && releaseVersion != "" {
 		dir, err = userDataDir()
