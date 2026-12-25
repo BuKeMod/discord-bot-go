@@ -16,28 +16,28 @@
 
 | ID | ระดับ | ข้อค้นพบ | สถานะ | หลักฐานการแก้/ทดสอบ |
 | --- | --- | --- | --- | --- |
-| MOD-01 | สูง | คำสั่งลงโทษใช้ลำดับยศของบอทแทนผู้สั่ง | แก้แล้วใน working tree | [ตรวจสิทธิ์ก่อนแก้สถานะ](features/Mod_actions/hierarchy.go) และ [ผลทดสอบ MOD-01](#mod-01-verification) |
-| MOD-02 | กลาง | คำสั่งลงโทษยังส่ง log หลังปิดโมดูล Logs | แก้แล้วใน working tree | ตรวจนโยบาย Logs ก่อนส่ง การลงโทษยังสำเร็จเมื่อปิด Logs หรือ owner deny [เทสต์](features/Mod_actions/warn_test.go) |
-| MOD-03 | กลาง | ประวัติ Warn ยาวจนเปิดดูไม่ได้ | แก้แล้วใน working tree | `/warn action:list page:` แบ่งหน้าตามเวลาและ ID จำกัดขนาดเหตุผลและอ่านเฉพาะ guild เดิม [เทสต์](features/Mod_actions/warn_test.go) |
-| TKT-01 | สูง | Transcript ส่งไปห้องที่ผู้ชมกว้างกว่า Ticket ได้ | แก้แล้วใน working tree | ตรวจสิทธิ์ห้อง Ticket ก่อนทุกไฟล์ ใช้ DM เจ้าของเมื่อยืนยันไม่ได้ และกัน `set all` เขียนทับ [เทสต์](features/Utility_ticket/close_test.go) |
-| TKT-02 | กลาง | การเปิด Ticket ทิ้งห้องที่ไม่มีข้อมูล หรือไม่มีปุ่มปิด | แก้แล้วใน working tree | บันทึกงานเปิดก่อนสร้างห้อง กู้ห้องด้วยตัวระบุ และกู้ปุ่มปิดเมื่อเปิดซ้ำ [เทสต์](features/Utility_ticket/create_test.go) |
-| TKT-03 | สูง | มีช่วงที่ Ticket ยังเขียนได้หลังตรวจ transcript ก่อนลบ | แก้แล้วใน working tree | ปิด Ticket โดยเก็บห้องต้นฉบับ ลบได้จากคำสั่งยืนยันแยกของ Administrator และตรวจประวัติซ้ำ [เทสต์](features/Utility_ticket/close_test.go) |
-| TKT-04 | กลาง | ห้องถูกลบแล้ว แต่ยังค้างเป็น Open ใน SQLite | แก้แล้วใน working tree | บันทึกเจตนาก่อนลบ ตรวจ `404 Unknown Channel` เมื่อกู้สถานะหลัง restart หรือเปิดใหม่ ไม่ถือ 403 ว่าห้องหาย [เทสต์](features/Utility_ticket/close_test.go) |
-| TKT-05 | กลาง | ส่ง transcript ซ้ำได้ถ้า upload สำเร็จแต่ checkpoint ค้าง | แก้แล้วใน working tree | เก็บ receipt ต่อไฟล์และกู้จากประวัติ Discord ด้วยตัวระบุเดิมเมื่อผลบันทึกไม่ชัดเจน [เทสต์](features/Utility_ticket/close_test.go) |
-| PTY-01 | กลาง | Worker หมดอายุข้ามขอบเขตเซิร์ฟเวอร์และโมดูล | แก้แล้วใน working tree | ตรวจ guild allowlist และสถานะ Party ก่อนเปลี่ยนสถานะหรือส่งออก [เทสต์](features/Utility_party/feature_test.go) |
-| PTY-02 | กลาง | สถานะปิดถูกเขียนทับ และการ์ดอาจสวนทางกับ DB | แก้แล้วใน working tree | ตรวจสถานะปลายทางและ deadline ที่ DB จัดลำดับการแก้การ์ด และเก็บคิวกู้การอัปเดตที่ล้มเหลว [เทสต์](features/Utility_party/feature_test.go) |
-| PTY-03 | กลาง | ชื่อเกมถูกส่งในข้อความสาธารณะโดยไม่จำกัด mentions | แก้แล้วใน working tree | ส่ง `AllowedMentions` เฉพาะ ID ที่ต้องแจ้งในแต่ละประกาศ [เทสต์](features/Utility_party/feature_test.go) |
-| PTY-04 | กลาง | คิวสำรองไม่มีขอบเขต จนการ์ดและปุ่มอัปเดตไม่ได้ | แก้แล้วใน working tree | จำกัดจำนวนที่แสดงตามขนาด field พร้อมยอดสมาชิกจริงและจำนวนรายการที่เหลือ [เทสต์](features/Utility_party/feature_test.go) |
-| PTY-05 | กลาง | การสร้างตี้สำเร็จบางส่วนทิ้งข้อมูลที่ใช้งานไม่ได้ | แก้แล้วใน working tree | บันทึกหัวตี้พร้อมตี้ ใช้สถานะรอการเผยแพร่ และกู้ ID จากการ์ดที่บอทส่งจริง [เทสต์](features/Utility_party/feature_test.go) |
-| PTY-06 | ต่ำ | การ์ดบอกว่าคนไม่ครบแม้ตี้เต็มก่อนหมดเวลา | แก้แล้วใน working tree | การ์ดหมดเวลาแสดงข้อความตามจำนวนตัวจริง [เทสต์](features/Utility_party/feature_test.go) |
-| PTY-07 | กลาง | อดีตหัวตี้ยังมีสิทธิ์เมื่อออกจากตี้ที่เหลือแต่ตัวสำรอง | แก้แล้วใน working tree | เมื่อเหลือแต่ตัวสำรอง โอนหัวตี้ให้คนแรกตามคิวโดยไม่เปลี่ยนบทบาท ตรวจว่าเป็นสมาชิกก่อนอนุญาตยกเลิก [เทสต์](features/Utility_party/feature_test.go) |
-| LOG-01 | สูง | Message Logs คัดลอกเนื้อหาจากห้องส่วนตัวข้ามขอบเขตผู้ชม | แก้แล้วใน working tree | เก็บเฉพาะข้อความจากห้องที่ทุกคนอ่านได้ ตรวจสิทธิ์ล่าสุดก่อนส่ง และข้าม Ticket/เธรด [เทสต์](features/Logs_message/isolation_test.go) |
-| LOG-02 | สูง | Voice Log ใช้ session ข้าม guild ของบัญชีเดียวกัน | แก้แล้วใน working tree | แยก session ด้วย `(guildID, userID)` ตรวจขอบเขต `BeforeUpdate` และล้าง session ของ guild เมื่อปิด Logs [เทสต์](features/Voice_log/feature_test.go) |
-| LOG-03 | กลาง | ระบุผู้ลบ ผู้เตะ หรือผู้ Timeout ผิดจาก Audit Log เก่า | แก้แล้วใน working tree | Kick/Timeout ตรวจเวลาและเหตุการณ์เฉพาะ ไม่ระบุผู้ลบข้อความเมื่อ Audit Log ไม่มี Message ID [เทสต์](features/Logs_mod/audit_match_test.go) |
-| LOG-04 | กลาง | Member Logs ข้ามการเปลี่ยน role ครั้งแรกหลังเริ่มหรือเปิดใช้งาน | แก้แล้วใน working tree | ใช้ `BeforeUpdate` ของผู้ใช้และ guild เดียวกันเมื่อมี [เทสต์](features/Logs_member/isolation_test.go) |
-| VOC-01 | กลาง | เวลาห้องเสียงสะสมหายเมื่อ process หยุดฉับพลัน | แก้แล้วใน working tree | เขียนช่วงเวลาที่สะสมทุก 15 วินาทีและเริ่มต่อจากสถานะเสียงที่สังเกตใหม่ [เทสต์](features/Voice_activity/feature_test.go) |
-| RMD-01 | กลาง | Reminder อาจส่ง DM ซ้ำหลังตกค้างใน lease | แก้แล้วใน working tree | บันทึก `sending` ก่อน POST และเก็บ `delivery_unknown` เมื่อยืนยันผลไม่ได้ งานก่อนถึงขั้น POST กู้ตาม lease ได้ [เทสต์](features/Utility_remind/storage_test.go) |
-| RMD-02 | กลาง | รายการ Failed ครองโควตาเซิร์ฟเวอร์ได้ไม่มีกำหนด | แก้แล้วใน working tree | นับโควตา guild เฉพาะงานที่ยังต้องจัดการ คงประวัติและโควตาส่วนตัว [เทสต์](features/Utility_remind/storage_test.go) |
+| MOD-01 | สูง | คำสั่งลงโทษใช้ลำดับยศของบอทแทนผู้สั่ง | แก้แล้วใน working tree | [ตรวจสิทธิ์ก่อนแก้สถานะ](features/mod_actions/hierarchy.go) และ [ผลทดสอบ MOD-01](#mod-01-verification) |
+| MOD-02 | กลาง | คำสั่งลงโทษยังส่ง log หลังปิดโมดูล Logs | แก้แล้วใน working tree | ตรวจนโยบาย Logs ก่อนส่ง การลงโทษยังสำเร็จเมื่อปิด Logs หรือ owner deny [เทสต์](features/mod_actions/warn_test.go) |
+| MOD-03 | กลาง | ประวัติ Warn ยาวจนเปิดดูไม่ได้ | แก้แล้วใน working tree | `/warn action:list page:` แบ่งหน้าตามเวลาและ ID จำกัดขนาดเหตุผลและอ่านเฉพาะ guild เดิม [เทสต์](features/mod_actions/warn_test.go) |
+| TKT-01 | สูง | Transcript ส่งไปห้องที่ผู้ชมกว้างกว่า Ticket ได้ | แก้แล้วใน working tree | ตรวจสิทธิ์ห้อง Ticket ก่อนทุกไฟล์ ใช้ DM เจ้าของเมื่อยืนยันไม่ได้ และกัน `set all` เขียนทับ [เทสต์](features/utility_ticket/close_test.go) |
+| TKT-02 | กลาง | การเปิด Ticket ทิ้งห้องที่ไม่มีข้อมูล หรือไม่มีปุ่มปิด | แก้แล้วใน working tree | บันทึกงานเปิดก่อนสร้างห้อง กู้ห้องด้วยตัวระบุ และกู้ปุ่มปิดเมื่อเปิดซ้ำ [เทสต์](features/utility_ticket/create_test.go) |
+| TKT-03 | สูง | มีช่วงที่ Ticket ยังเขียนได้หลังตรวจ transcript ก่อนลบ | แก้แล้วใน working tree | ปิด Ticket โดยเก็บห้องต้นฉบับ ลบได้จากคำสั่งยืนยันแยกของ Administrator และตรวจประวัติซ้ำ [เทสต์](features/utility_ticket/close_test.go) |
+| TKT-04 | กลาง | ห้องถูกลบแล้ว แต่ยังค้างเป็น Open ใน SQLite | แก้แล้วใน working tree | บันทึกเจตนาก่อนลบ ตรวจ `404 Unknown Channel` เมื่อกู้สถานะหลัง restart หรือเปิดใหม่ ไม่ถือ 403 ว่าห้องหาย [เทสต์](features/utility_ticket/close_test.go) |
+| TKT-05 | กลาง | ส่ง transcript ซ้ำได้ถ้า upload สำเร็จแต่ checkpoint ค้าง | แก้แล้วใน working tree | เก็บ receipt ต่อไฟล์และกู้จากประวัติ Discord ด้วยตัวระบุเดิมเมื่อผลบันทึกไม่ชัดเจน [เทสต์](features/utility_ticket/close_test.go) |
+| PTY-01 | กลาง | Worker หมดอายุข้ามขอบเขตเซิร์ฟเวอร์และโมดูล | แก้แล้วใน working tree | ตรวจ guild allowlist และสถานะ Party ก่อนเปลี่ยนสถานะหรือส่งออก [เทสต์](features/utility_party/feature_test.go) |
+| PTY-02 | กลาง | สถานะปิดถูกเขียนทับ และการ์ดอาจสวนทางกับ DB | แก้แล้วใน working tree | ตรวจสถานะปลายทางและ deadline ที่ DB จัดลำดับการแก้การ์ด และเก็บคิวกู้การอัปเดตที่ล้มเหลว [เทสต์](features/utility_party/feature_test.go) |
+| PTY-03 | กลาง | ชื่อเกมถูกส่งในข้อความสาธารณะโดยไม่จำกัด mentions | แก้แล้วใน working tree | ส่ง `AllowedMentions` เฉพาะ ID ที่ต้องแจ้งในแต่ละประกาศ [เทสต์](features/utility_party/feature_test.go) |
+| PTY-04 | กลาง | คิวสำรองไม่มีขอบเขต จนการ์ดและปุ่มอัปเดตไม่ได้ | แก้แล้วใน working tree | จำกัดจำนวนที่แสดงตามขนาด field พร้อมยอดสมาชิกจริงและจำนวนรายการที่เหลือ [เทสต์](features/utility_party/feature_test.go) |
+| PTY-05 | กลาง | การสร้างตี้สำเร็จบางส่วนทิ้งข้อมูลที่ใช้งานไม่ได้ | แก้แล้วใน working tree | บันทึกหัวตี้พร้อมตี้ ใช้สถานะรอการเผยแพร่ และกู้ ID จากการ์ดที่บอทส่งจริง [เทสต์](features/utility_party/feature_test.go) |
+| PTY-06 | ต่ำ | การ์ดบอกว่าคนไม่ครบแม้ตี้เต็มก่อนหมดเวลา | แก้แล้วใน working tree | การ์ดหมดเวลาแสดงข้อความตามจำนวนตัวจริง [เทสต์](features/utility_party/feature_test.go) |
+| PTY-07 | กลาง | อดีตหัวตี้ยังมีสิทธิ์เมื่อออกจากตี้ที่เหลือแต่ตัวสำรอง | แก้แล้วใน working tree | เมื่อเหลือแต่ตัวสำรอง โอนหัวตี้ให้คนแรกตามคิวโดยไม่เปลี่ยนบทบาท ตรวจว่าเป็นสมาชิกก่อนอนุญาตยกเลิก [เทสต์](features/utility_party/feature_test.go) |
+| LOG-01 | สูง | Message Logs คัดลอกเนื้อหาจากห้องส่วนตัวข้ามขอบเขตผู้ชม | แก้แล้วใน working tree | เก็บเฉพาะข้อความจากห้องที่ทุกคนอ่านได้ ตรวจสิทธิ์ล่าสุดก่อนส่ง และข้าม Ticket/เธรด [เทสต์](features/logs_message/isolation_test.go) |
+| LOG-02 | สูง | Voice Log ใช้ session ข้าม guild ของบัญชีเดียวกัน | แก้แล้วใน working tree | แยก session ด้วย `(guildID, userID)` ตรวจขอบเขต `BeforeUpdate` และล้าง session ของ guild เมื่อปิด Logs [เทสต์](features/voice_log/feature_test.go) |
+| LOG-03 | กลาง | ระบุผู้ลบ ผู้เตะ หรือผู้ Timeout ผิดจาก Audit Log เก่า | แก้แล้วใน working tree | Kick/Timeout ตรวจเวลาและเหตุการณ์เฉพาะ ไม่ระบุผู้ลบข้อความเมื่อ Audit Log ไม่มี Message ID [เทสต์](features/logs_mod/audit_match_test.go) |
+| LOG-04 | กลาง | Member Logs ข้ามการเปลี่ยน role ครั้งแรกหลังเริ่มหรือเปิดใช้งาน | แก้แล้วใน working tree | ใช้ `BeforeUpdate` ของผู้ใช้และ guild เดียวกันเมื่อมี [เทสต์](features/logs_member/isolation_test.go) |
+| VOC-01 | กลาง | เวลาห้องเสียงสะสมหายเมื่อ process หยุดฉับพลัน | แก้แล้วใน working tree | เขียนช่วงเวลาที่สะสมทุก 15 วินาทีและเริ่มต่อจากสถานะเสียงที่สังเกตใหม่ [เทสต์](features/voice_activity/feature_test.go) |
+| RMD-01 | กลาง | Reminder อาจส่ง DM ซ้ำหลังตกค้างใน lease | แก้แล้วใน working tree | บันทึก `sending` ก่อน POST และเก็บ `delivery_unknown` เมื่อยืนยันผลไม่ได้ งานก่อนถึงขั้น POST กู้ตาม lease ได้ [เทสต์](features/utility_remind/storage_test.go) |
+| RMD-02 | กลาง | รายการ Failed ครองโควตาเซิร์ฟเวอร์ได้ไม่มีกำหนด | แก้แล้วใน working tree | นับโควตา guild เฉพาะงานที่ยังต้องจัดการ คงประวัติและโควตาส่วนตัว [เทสต์](features/utility_remind/storage_test.go) |
 | OPS-01 | สูง | ตัวอัปเดตรันไบนารีใหม่ด้วย root ก่อนตรวจความพร้อม | แก้แล้วใน working tree | `-check` และ `-health` ทำงานด้วยบัญชี `discord-bot` ระหว่าง install, update และ rollback [เทสต์จำลอง](scripts/deploy_test.sh) |
 
 ### MOD-01 verification
@@ -113,12 +113,12 @@
 | ID | ระดับเบื้องต้น | พื้นที่ | สถานะ | หลักฐานการยืนยัน |
 | --- | --- | --- | --- | --- |
 | RISK-01 | กลาง | Roles | ยืนยันและแก้แล้ว | อ่าน allowlist ซ้ำใต้ล็อกของ guild/role ก่อนเปลี่ยน role คำสั่ง deny ใช้ล็อกเดียวกัน [เทสต์](features/roles/feature_test.go) |
-| RISK-02 | กลาง | Ticket | ยืนยันและแก้แล้ว | ทีมสนับสนุนต้องมียศที่ตั้งอยู่และเข้าถึงห้องเดิม ตรวจสิทธิ์สดก่อนส่ง transcript หรือยืนยันลบ [เทสต์](features/Utility_ticket/close_test.go) |
-| RISK-03 | กลาง | Ticket | ยืนยันและแก้แล้ว | จำกัดจำนวนงานพร้อมกัน 2 งาน ประวัติสูงสุด 5,000 ข้อความหรือ 16 MiB และผล HTML สูงสุด 24 MiB เกินเพดานจะเก็บห้องต้นฉบับไว้ [เทสต์](features/Utility_ticket/transcript_test.go) |
+| RISK-02 | กลาง | Ticket | ยืนยันและแก้แล้ว | ทีมสนับสนุนต้องมียศที่ตั้งอยู่และเข้าถึงห้องเดิม ตรวจสิทธิ์สดก่อนส่ง transcript หรือยืนยันลบ [เทสต์](features/utility_ticket/close_test.go) |
+| RISK-03 | กลาง | Ticket | ยืนยันและแก้แล้ว | จำกัดจำนวนงานพร้อมกัน 2 งาน ประวัติสูงสุด 5,000 ข้อความหรือ 16 MiB และผล HTML สูงสุด 24 MiB เกินเพดานจะเก็บห้องต้นฉบับไว้ [เทสต์](features/utility_ticket/transcript_test.go) |
 | RISK-04 | กลาง | Gateway/Logs | ยืนยันและแก้แล้ว | คิว FIFO แบบมีเพดานตามผู้ใช้หรือห้อง แยกคิวคำสั่งออกจาก Gateway events และนับเหตุการณ์ที่คิวรับไม่ไหว [เทสต์](gateway_work_test.go) |
 | RISK-05 | กลาง | Supply chain | ยืนยันช่องว่างบน GitHub · เปิดการป้องกัน repository แล้ว · workflow ใหม่อยู่ใน working tree | เปิด ruleset ของ tag และ main พร้อม Immutable Releases แล้ว ส่วน workflow ใหม่ที่ตรวจ tag และสร้าง attestation กับ strict provenance ใน desktop updater ยังอยู่ใน working tree [ผลตรวจ GitHub](#risk-05-ยืนยันการตั้งค่า-github-ด้วยบัญชี-admin) |
-| RISK-06 | กลาง | Reminder | ยืนยันและแก้แล้ว | ตรวจสถานะ Utility ในคำสั่ง SQL ที่เริ่มส่ง หากปิดหลัง claim จะคืน lease โดยไม่ใช้จำนวน retry [เทสต์](features/Utility_remind/worker_test.go) |
-| RISK-07 | กลาง | Ticket HTML | ปิดช่องโหว่ที่ยืนยันใน renderer | ลิงก์ไฟล์แนบเปิดได้เฉพาะ HTTPS บน Discord CDN ที่อนุญาตและเส้นทาง `/attachments/` URL อื่นจะแสดงเฉพาะชื่อไฟล์ เทสต์ด้วย URL จำลอง [เทสต์](features/Utility_ticket/transcript_test.go) |
+| RISK-06 | กลาง | Reminder | ยืนยันและแก้แล้ว | ตรวจสถานะ Utility ในคำสั่ง SQL ที่เริ่มส่ง หากปิดหลัง claim จะคืน lease โดยไม่ใช้จำนวน retry [เทสต์](features/utility_remind/worker_test.go) |
+| RISK-07 | กลาง | Ticket HTML | ปิดช่องโหว่ที่ยืนยันใน renderer | ลิงก์ไฟล์แนบเปิดได้เฉพาะ HTTPS บน Discord CDN ที่อนุญาตและเส้นทาง `/attachments/` URL อื่นจะแสดงเฉพาะชื่อไฟล์ เทสต์ด้วย URL จำลอง [เทสต์](features/utility_ticket/transcript_test.go) |
 
 ### ขอบเขตและข้อจำกัดหลังตรวจความเสี่ยง
 
