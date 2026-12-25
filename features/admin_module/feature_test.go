@@ -2,8 +2,11 @@ package admin_module
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/bwmarrin/discordgo"
@@ -71,6 +74,77 @@ func TestDynamicFeaturesAppearInModuleOptions(t *testing.T) {
 		}
 	}
 	t.Fatal("dynamic descriptor missing from module options")
+}
+
+func TestModuleSearchKeepsRestrictedFilterOnNextPage(t *testing.T) {
+	store, err := storage.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	mods := []feature.Module{New(feature.Dependencies{Store: store}), {Name: "allowed", Descriptor: feature.Descriptor{ID: "allowed", Category: "Tools", Keywords: []string{"ค้นหา"}}}}
+	var denied []string
+	for n := 25; n >= 0; n-- {
+		id := fmt.Sprintf("plugin.%02d", n)
+		denied = append(denied, id)
+		mods = append(mods, feature.Module{Name: id, Descriptor: feature.Descriptor{ID: id, Name: id, Category: "Tools", Keywords: []string{"ค้นหา"}, Description: strings.Repeat("x", 90)}})
+	}
+	store.ConfigureGuilds(nil, map[string][]string{"g": denied}, nil)
+	reg, err := feature.New(mods...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, res := feature.ContextWithResponse(t.Context())
+	session, _ := discordgo.New("Bot test")
+	var update struct {
+		Data *struct{ Embeds []*discordgo.MessageEmbed }
+	}
+	session.Client = &http.Client{Transport: capture(func(r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
+			t.Fatal(err)
+		}
+	})}
+	i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{GuildID: "g", Member: &discordgo.Member{Permissions: discordgo.PermissionAdministrator}, Type: discordgo.InteractionApplicationCommand, Data: discordgo.ApplicationCommandInteractionData{Name: "module", Options: []*discordgo.ApplicationCommandInteractionDataOption{
+		{Name: "search", Value: "missing  ค้น"}, {Name: "category", Value: "tools"}, {Name: "status", Value: "restricted"},
+	}}}}
+	if msg, err := reg.Execute(ctx, session, i); err != nil || res.Embed == nil {
+		t.Fatal(msg, err)
+	}
+	first := res.Embed.Description
+	if !strings.Contains(first, "plugin.00") || !strings.Contains(first, "คีย์เวิร์ด ค้นหา") || strings.Contains(first, "allowed") || strings.Contains(first, "plugin.25") {
+		t.Fatal(first)
+	}
+	var next string
+	for _, row := range res.Components {
+		for _, c := range row.(discordgo.ActionsRow).Components {
+			if b, ok := c.(discordgo.Button); ok && b.Label == "ถัดไป" {
+				next = b.CustomID
+			}
+			if _, ok := c.(discordgo.SelectMenu); ok {
+				t.Fatal("restricted controls")
+			}
+		}
+	}
+	if next == "" {
+		t.Fatal("no next page")
+	}
+	i.Type = discordgo.InteractionMessageComponent
+	i.Data = discordgo.MessageComponentInteractionData{CustomID: next}
+	if err := reg.ExecuteComponent(ctx, session, i); err != nil || update.Data == nil || len(update.Data.Embeds) != 1 {
+		t.Fatal(err, update)
+	}
+	all := first + update.Data.Embeds[0].Description
+	for n := 0; n < 26; n++ {
+		id := fmt.Sprintf("plugin.%02d", n)
+		_, rest, ok := strings.Cut(all, id)
+		if !ok {
+			t.Fatal(id, all)
+		}
+		all = rest
+	}
+	if !strings.Contains(update.Data.Embeds[0].Description, "คีย์เวิร์ด ค้นหา") {
+		t.Fatal("search lost")
+	}
 }
 
 func TestModulePanelCanReachLastDynamicToggle(t *testing.T) {

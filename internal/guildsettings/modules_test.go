@@ -4,12 +4,48 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/bwmarrin/discordgo"
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/storage"
 )
+
+func TestModuleSearchMatchesAnyFieldAndExplainsOneHitPerGroup(t *testing.T) {
+	store, err := storage.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	m := feature.Text("rsvp", "party", "join", "ok")
+	m.Descriptor = feature.Descriptor{ID: "event.join", Name: "ลงชื่อ", Description: "เข้าร่วมกิจกรรม", Keywords: []string{"Squad"}, Category: "Team Games"}
+	reg, err := feature.New(m, feature.Module{Name: "Other", Group: "party"}, feature.Module{Name: "Welcome", Group: "welcome"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for query, reason := range map[string]string{
+		"นัดเล่น":                     "ชื่อกลุ่ม",
+		"aRTy":                        "คีย์กลุ่ม",
+		"ลงชื่อ":                      "ลงชื่อ",
+		"evenT.J":                     "ID",
+		"กิจกรรม":                     "คำอธิบาย",
+		"quaD":                        "คีย์เวิร์ด",
+		"Games":                       "หมวด",
+		"/RSVP":                       "คำสั่ง",
+		"rsv":                         "คำสั่ง",
+		"  missing  \t Other  squad ": "Other",
+	} {
+		groups, err := SelectModules(t.Context(), store, reg, "g", ModuleFilter{Search: query})
+		if err != nil || len(groups) != 1 || groups[0].Key != "party" || !strings.Contains(groups[0].Match, reason) {
+			t.Errorf("%q: expected party matching %q, got %+v, %v", query, reason, groups, err)
+		}
+	}
+	groups, err := SelectModules(t.Context(), store, reg, "g", ModuleFilter{Search: "welcome ลงชื่อ squad"})
+	if err != nil || len(groups) != 2 || groups[0].Key != "party" || groups[1].Key != "welcome" {
+		t.Fatal(groups, err)
+	}
+}
 
 func TestToggleGroupsUseStableMetadataAndStoreDefaults(t *testing.T) {
 	a := feature.Module{Name: "a", Group: "party", Descriptor: feature.Descriptor{Name: "Alpha", Category: "Other"}}
@@ -48,6 +84,23 @@ func TestToggleGroupsUseStableMetadataAndStoreDefaults(t *testing.T) {
 		if seen["party"] != 1 || seen["new"] != 1 || seen["member_logs"] != 0 || seen["message_logs"] != 0 {
 			t.Fatal(seen)
 		}
+	}
+}
+
+func TestBlankSearchPreservesCategoryAndStatus(t *testing.T) {
+	store, err := storage.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	store.ConfigureGuilds(nil, map[string][]string{"g": {"party", "welcome"}}, nil)
+	reg, err := feature.New(feature.Module{Name: "A", Group: "party", Descriptor: feature.Descriptor{Category: "Team Games"}}, feature.Module{Name: "B", Group: "welcome"}, feature.Module{Name: "C", Group: "logs", Descriptor: feature.Descriptor{Category: "Team Games"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups, err := SelectModules(t.Context(), store, reg, "g", ModuleFilter{Search: " \t ", Category: " TEAM  games ", Status: "Restricted"})
+	if err != nil || len(groups) != 1 || groups[0].Key != "party" || groups[0].Allowed || groups[0].Match != "" {
+		t.Fatal(groups, err)
 	}
 }
 

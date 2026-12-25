@@ -76,10 +76,23 @@
 {{define "modules"}}
 {{template "header" .}}
 <h1>ระบบของบอท</h1>
+<form method="get" id="module-filter">
+  <label>ค้นหา <input name="search" value="{{.Filter.Search}}" placeholder="ตรงอย่างน้อยหนึ่งคำ"></label>
+  <label>หมวด <input name="category" value="{{.Filter.Category}}"></label>
+  <label>สถานะ <select name="status">
+    <option value="">ทั้งหมด</option>
+    <option value="enabled" {{if eq .Filter.Status "enabled"}}selected{{end}}>เปิดอยู่</option>
+    <option value="disabled" {{if eq .Filter.Status "disabled"}}selected{{end}}>ปิดอยู่</option>
+    <option value="restricted" {{if eq .Filter.Status "restricted"}}selected{{end}}>จำกัดโดยเจ้าของบอท (Restricted)</option>
+  </select></label>
+  <button>ค้นหา</button>
+</form>
+<p>พบ {{.Total}} กลุ่ม · หน้า {{.Number}}/{{.Pages}}</p>
 <p>การปิดระบบอาจหยุดคำสั่งและงานที่กำลังทำอยู่ รวมถึง Ticket ที่ยังเปิด</p>
 {{range .Modules}}
 <article>
   <h2>{{.Name}}</h2>
+  {{with .Match}}<p>ตรงกับ{{.}}</p>{{end}}
   {{with .HelpHeading}}<small>หมวด {{.}}</small>{{end}}
   {{if .Members}}
   <details open><summary>ฟีเจอร์ในกลุ่ม</summary>
@@ -105,6 +118,8 @@
   {{end}}
 </article>
 {{end}}
+{{if gt .Number 1}}<button form="module-filter" name="page" value="{{.Prev}}">ก่อนหน้า</button>{{end}}
+{{if lt .Number .Pages}}<button form="module-filter" name="page" value="{{.Next}}">ถัดไป</button>{{end}}
 {{template "footer" .}}
 {{end}}
 

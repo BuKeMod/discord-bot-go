@@ -82,6 +82,52 @@ func request(s *Server, method, path string, values url.Values, withSession bool
 	s.ServeHTTP(w, r)
 	return w
 }
+func TestModuleSearchPagesPreserveFilters(t *testing.T) {
+	s, _ := testServer(t)
+	var mods []feature.Module
+	for n := 25; n >= 0; n-- {
+		id := fmt.Sprintf("plugin.%02d", n)
+		mods = append(mods, feature.Module{Name: id, Descriptor: feature.Descriptor{ID: id, Category: "Tools", Keywords: []string{"ค้นหา"}}})
+	}
+	mods = append(mods, feature.Module{Name: "extra", Descriptor: feature.Descriptor{ID: "extra", Category: "Tools"}})
+	reg, err := feature.New(mods...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.registry = reg
+	path := "/guild/" + guildA + "/modules"
+	query := url.Values{"search": {"missing ค้น"}, "category": {"tools"}}
+	var names []string
+	for page := 1; page <= 3; page++ {
+		query.Set("page", fmt.Sprint(page))
+		w := request(s, "GET", path+"?"+query.Encode(), nil, true)
+		body := w.Body.String()
+		if w.Code != 200 || !strings.Contains(body, "คีย์เวิร์ด ค้นหา") || !strings.Contains(body, fmt.Sprintf("หน้า %d/3", page)) || !strings.Contains(body, `name="search" value="missing ค้น"`) {
+			t.Fatal(w.Code, body[:min(len(body), 400)])
+		}
+		for _, part := range strings.Split(body, "<h2>")[1:] {
+			name, _, _ := strings.Cut(part, "</h2>")
+			names = append(names, name)
+		}
+	}
+	if len(names) != 26 {
+		t.Fatal(names)
+	}
+	for i, name := range names {
+		if name != fmt.Sprintf("plugin.%02d", i) {
+			t.Fatal(names)
+		}
+	}
+	s.registry, err = feature.New(feature.Module{Name: "party", Group: "party"}, feature.Module{Name: "logs", Group: "logs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(s, "GET", "/guild/"+guildB+"/modules?status=restricted&search=++", nil, true).Body.String()
+	if !strings.Contains(body, "จำกัดโดยเจ้าของบอท") || strings.Contains(body, `name="module"`) {
+		t.Error("expected only restricted groups")
+	}
+}
+
 func TestModulesGroupMembersAndShowSuspendedOptIn(t *testing.T) {
 	s, _ := testServer(t)
 	reg, err := feature.New(feature.Module{Name: "party", Group: "party"}, feature.Module{Name: "Alpha", Group: "logs"}, feature.Module{Name: "Beta", Group: "logs"}, feature.Module{Name: "AlwaysOn", Group: "logs", AlwaysEnabled: true})

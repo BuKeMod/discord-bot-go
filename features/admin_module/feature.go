@@ -2,10 +2,12 @@ package admin_module
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bwmarrin/discordgo"
 	"personal-discord-bot/internal/feature"
@@ -19,9 +21,11 @@ type handler struct {
 	feature.Dependencies
 }
 type panelFilter struct {
-	Registry         *feature.Registry
-	Search, Category string
-	Page             int
+	Registry *feature.Registry `json:"-"`
+	Search   string            `json:"q,omitempty"`
+	Category string            `json:"c,omitempty"`
+	Status   string            `json:"s,omitempty"`
+	Page     int               `json:"p"`
 }
 
 func New(d feature.Dependencies) feature.Module {
@@ -38,7 +42,14 @@ func New(d feature.Dependencies) feature.Module {
 					Name:                     "module",
 					Description:              "จัดการเปิด/ปิดระบบของบอทในเซิร์ฟเวอร์นี้ (สำหรับผู้ดูแลระบบ)",
 					DefaultMemberPermissions: &adminPerm,
-					Options:                  []*discordgo.ApplicationCommandOption{{Type: discordgo.ApplicationCommandOptionString, Name: "search", Description: "ค้นหาระบบ", Required: false}, {Type: discordgo.ApplicationCommandOptionString, Name: "category", Description: "กรองตามหมวด", Required: false}, {Type: discordgo.ApplicationCommandOptionInteger, Name: "page", Description: "หน้า", Required: false}},
+					Options: []*discordgo.ApplicationCommandOption{
+						{Type: discordgo.ApplicationCommandOptionString, Name: "search", Description: "ค้นหาระบบที่ตรงอย่างน้อยหนึ่งคำ"},
+						{Type: discordgo.ApplicationCommandOptionString, Name: "category", Description: "กรองตามหมวด"},
+						{Type: discordgo.ApplicationCommandOptionString, Name: "status", Description: "กรองตามสถานะ", Choices: []*discordgo.ApplicationCommandOptionChoice{
+							{Name: "เปิดอยู่", Value: "enabled"}, {Name: "ปิดอยู่", Value: "disabled"}, {Name: "จำกัดโดยเจ้าของบอท (Restricted)", Value: "restricted"},
+						}},
+						{Type: discordgo.ApplicationCommandOptionInteger, Name: "page", Description: "หน้า"},
+					},
 				},
 				Execute: h.executeModule,
 			},
@@ -61,26 +72,22 @@ func (h *handler) executeModule(ctx context.Context, s *discordgo.Session, i *di
 		}
 	}
 
-	search := ""
-	category := ""
-	page := 0
+	filter := panelFilter{Registry: feature.CurrentRegistry(ctx)}
 	for _, o := range i.ApplicationCommandData().Options {
 		switch o.Name {
 		case "search":
-			if v, ok := o.Value.(string); ok {
-				search = v
-			}
+			filter.Search, _ = o.Value.(string)
 		case "category":
-			if v, ok := o.Value.(string); ok {
-				category = v
-			}
+			filter.Category, _ = o.Value.(string)
+		case "status":
+			filter.Status, _ = o.Value.(string)
 		case "page":
 			if v, ok := o.Value.(float64); ok && v >= 1 {
-				page = int(v) - 1
+				filter.Page = int(v) - 1
 			}
 		}
 	}
-	embed, components, err := buildControlPanel(ctx, h.Store, i.GuildID, guildName, panelFilter{Registry: feature.CurrentRegistry(ctx), Search: search, Category: category, Page: page})
+	embed, components, err := buildControlPanel(ctx, h.Store, i.GuildID, guildName, filter)
 	if err != nil {
 		return "", err
 	}
@@ -119,8 +126,12 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 		return true, nil
 	}
 
-	search, category := "", ""
-	page := 0
+	filter := panelFilter{Registry: feature.CurrentRegistry(ctx)}
+	if data, ok := strings.CutPrefix(customID, "module_page:"); ok {
+		if err := json.Unmarshal([]byte(data), &filter); err != nil {
+			return true, respondModuleFailure(s, i)
+		}
+	}
 	if strings.HasPrefix(customID, "module_set:") {
 		parts := strings.SplitN(customID, ":", 3)
 		if len(parts) != 3 || (parts[1] != "on" && parts[1] != "off") {
@@ -183,7 +194,7 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 		}
 	}
 
-	embed, components, err := buildControlPanel(ctx, h.Store, i.GuildID, guildName, panelFilter{Registry: feature.CurrentRegistry(ctx), Search: search, Category: category, Page: page})
+	embed, components, err := buildControlPanel(ctx, h.Store, i.GuildID, guildName, filter)
 	if err != nil {
 		return true, s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseChannelMessageWithSource, Data: &discordgo.InteractionResponseData{Content: "อ่านสถานะล่าสุดไม่ได้ กรุณากดรีเฟรช", Flags: discordgo.MessageFlagsEphemeral}})
 	}
@@ -209,41 +220,11 @@ func respondModuleFailure(s *discordgo.Session, i *discordgo.InteractionCreate) 
 }
 
 func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guildName string, filter panelFilter) (*discordgo.MessageEmbed, []discordgo.MessageComponent, error) {
-	options, err := guildsettings.ToggleGroups(ctx, store, filter.Registry, guildID)
+	options, err := guildsettings.SelectModules(ctx, store, filter.Registry, guildID, guildsettings.ModuleFilter{Search: filter.Search, Category: filter.Category, Status: filter.Status})
 	if err != nil {
 		return nil, nil, err
 	}
 
-	search, page, category := filter.Search, filter.Page, filter.Category
-	if search != "" {
-		filtered := options[:0]
-		for _, o := range options {
-			text := o.Name + " " + o.Description + " " + o.Key
-			for _, m := range o.Members {
-				text += " " + m.Name
-			}
-			for _, child := range o.OptIns {
-				text += " " + child.Name + " " + child.Key + " " + child.Description
-			}
-			if strings.Contains(strings.ToLower(text), strings.ToLower(search)) {
-				filtered = append(filtered, o)
-			}
-		}
-		options = filtered
-	}
-	if category != "" {
-		filtered := options[:0]
-		for _, o := range options {
-			match := strings.EqualFold(o.Key, category) || strings.EqualFold(o.Name, category) || strings.EqualFold(o.HelpHeading, category)
-			for _, m := range o.Members {
-				match = match || strings.EqualFold(m.Category, category)
-			}
-			if match {
-				filtered = append(filtered, o)
-			}
-		}
-		options = filtered
-	}
 	// Leave room for the introduction and keep each group's switches together.
 	const textLimit = 3900
 	type panelPage struct {
@@ -280,6 +261,9 @@ func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guild
 				continue
 			}
 			detail := item.Description
+			if group.Match != "" {
+				detail += "\n  ตรงกับ" + group.Match
+			}
 			if item.HelpHeading != "" {
 				detail = item.HelpHeading + " · " + detail
 			}
@@ -305,7 +289,7 @@ func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guild
 		current.text = append(current.text, lines...)
 	}
 	pages := len(panels)
-	page = max(0, min(page, pages-1))
+	page := max(0, min(filter.Page, pages-1))
 	selectOptions := panels[page].options
 
 	embed := &discordgo.MessageEmbed{
@@ -345,23 +329,44 @@ func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guild
 					CustomID: "module_action_disable_all",
 					Emoji:    &discordgo.ComponentEmoji{Name: "🔴"},
 				},
-				discordgo.Button{
-					Label:    "โหลดใหม่",
-					Style:    discordgo.SecondaryButton,
-					CustomID: "module_action_refresh",
-					Emoji:    &discordgo.ComponentEmoji{Name: "🔄"},
-				},
 			},
 		},
 	}
 
 	nav := components[1].(discordgo.ActionsRow)
+	// Keep the search with the button, without storing per-user sessions.
+	pageButton := func(target int, label string) discordgo.Button {
+		filter.Page = target
+		data, _ := json.Marshal(filter)
+		return u.Button("module_page:"+string(data), label)
+	}
+	refresh := pageButton(page, "โหลดใหม่")
+	var pagination discordgo.ActionsRow
+	if len(options) == 0 || strings.TrimSpace(filter.Search+filter.Category+filter.Status) != "" {
+		// Bulk controls currently apply guild-wide, never offer them for a filtered list.
+		nav.Components = nil
+	}
+	// Long queries still support direct navigation via the slash command.
+	if utf8.RuneCountInString(pageButton(pages-1, "").CustomID) <= 100 {
+		nav.Components = append(nav.Components, refresh)
+		if page > 0 {
+			pagination.Components = append(pagination.Components, pageButton(page-1, "ก่อนหน้า"))
+		}
+		if page+1 < pages {
+			pagination.Components = append(pagination.Components, pageButton(page+1, "ถัดไป"))
+		}
+	} else if pages > 1 {
+		embed.Footer.Text += " · ใช้ /module พร้อมตัวกรองเดิมและระบุ page"
+	}
+	if len(pagination.Components) > 0 {
+		components = append(components, pagination)
+	}
 	nav.Components = append(nav.Components, u.Button("setup_doctor", "ตรวจความพร้อม"), u.Button("setup_home", "หน้าหลัก"))
 	components[1] = nav
 	if len(selectOptions) == 0 {
 		components = components[1:]
 	}
-	embed.Footer.Text += fmt.Sprintf(" · หน้า %d/%d", page+1, pages)
+	embed.Footer.Text += fmt.Sprintf(" · พบ %d กลุ่ม · หน้า %d/%d", len(options), page+1, pages)
 	return embed, components, nil
 }
 

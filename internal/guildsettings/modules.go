@@ -34,6 +34,7 @@ func (t Toggle) EffectiveText() string {
 
 type ToggleGroup struct {
 	Toggle
+	Match   string
 	Members []feature.Descriptor
 	OptIns  []Toggle
 }

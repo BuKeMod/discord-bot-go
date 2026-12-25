@@ -357,12 +357,19 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, ctx context.Co
 	render(w, "overview", p)
 }
 func (s *Server) modules(w http.ResponseWriter, r *http.Request, ctx context.Context, session loginSession, guild string) {
-	groups, err := guildsettings.ToggleGroups(ctx, s.store, s.registry, guild)
+	query := r.URL.Query()
+	filter := guildsettings.ModuleFilter{Search: query.Get("search"), Category: query.Get("category"), Status: strings.ToLower(strings.TrimSpace(query.Get("status")))}
+	groups, err := guildsettings.SelectModules(ctx, s.store, s.registry, guild, filter)
 	if err != nil {
 		http.Error(w, "อ่านข้อมูลไม่ได้", 500)
 		return
 	}
-	p := page{CSRF: session.csrf, Guild: guild, Modules: groups, WelcomeAllowed: s.welcomeAllowed(guild)}
+	const size = 10
+	pages := max(1, (len(groups)+size-1)/size)
+	number, _ := strconv.Atoi(query.Get("page"))
+	number = max(1, min(number, pages))
+	p := page{CSRF: session.csrf, Guild: guild, Modules: groups[(number-1)*size : min(number*size, len(groups))], WelcomeAllowed: s.welcomeAllowed(guild),
+		Filter: filter, Number: number, Pages: pages, Total: len(groups), Prev: number - 1, Next: number + 1}
 	render(w, "modules", p)
 }
 func (s *Server) setModule(w http.ResponseWriter, r *http.Request, ctx context.Context, guild string) {
@@ -429,14 +436,16 @@ func (s *Server) setWelcome(w http.ResponseWriter, r *http.Request, ctx context.
 
 type healthView struct{ Name, State, Detail string }
 type page struct {
-	BotOwner                    bool
-	CSRF, Guild, Ready, Warning string
-	Reports                     []healthView
-	WelcomeAllowed              bool
-	Guilds                      []oauthGuild
-	Modules                     []guildsettings.ToggleGroup
-	Welcome                     storage.Welcome
-	Channels                    []*discordgo.Channel
+	BotOwner                         bool
+	CSRF, Guild, Ready, Warning      string
+	Reports                          []healthView
+	WelcomeAllowed                   bool
+	Guilds                           []oauthGuild
+	Modules                          []guildsettings.ToggleGroup
+	Filter                           guildsettings.ModuleFilter
+	Number, Pages, Total, Prev, Next int
+	Welcome                          storage.Welcome
+	Channels                         []*discordgo.Channel
 }
 
 func render(w http.ResponseWriter, name string, p page) {
