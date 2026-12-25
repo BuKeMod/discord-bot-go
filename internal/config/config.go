@@ -13,6 +13,7 @@ import (
 )
 
 type Config struct {
+	BotOwnerID                               string
 	Token, GuildID, DBPath                   string
 	DashboardClientID, DashboardClientSecret string
 	WelcomeEnabled                           bool
@@ -242,6 +243,9 @@ func parseScope(getenv func(string) string, guildConfigured bool, groups ...stri
 	}
 	if c.MultiGuild && !c.GlobalCommands {
 		return c, fmt.Errorf("MULTI_GUILD=true requires GLOBAL_COMMANDS=true")
+	}
+	if owner := strings.TrimSpace(getenv("BOT_OWNER_ID")); Snowflake(owner) {
+		c.BotOwnerID = owner
 	}
 	c.DashboardClientID = strings.TrimSpace(getenv("DASHBOARD_CLIENT_ID"))
 	c.DashboardClientSecret = strings.TrimSpace(getenv("DASHBOARD_CLIENT_SECRET"))

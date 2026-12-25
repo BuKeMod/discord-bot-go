@@ -38,8 +38,16 @@
 {{template "footer" .}}
 {{end}}
 
+{{define "owner"}}
+{{template "header" .}}
+<h1>Owner Dashboard</h1>
+<p>คุณเข้าสู่ระบบด้วยบัญชีเจ้าของบอทแล้ว</p>
+{{template "footer" .}}
+{{end}}
+
 {{define "home"}}
 {{template "header" .}}
+{{if .BotOwner}}<a class="button" href="/owner">Owner Dashboard</a>{{end}}
 <h1>เลือกเซิร์ฟเวอร์</h1>
 <p>แสดงเซิร์ฟเวอร์ที่บอทเข้าถึงได้และคุณมีสิทธิ์ Administrator</p>
 {{range .Guilds}}

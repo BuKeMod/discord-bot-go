@@ -138,6 +138,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.home(w, r, sess)
 		return
 	}
+	if r.URL.Path == "/owner" {
+		if !s.isBotOwner(sess) {
+			http.Error(w, "เฉพาะเจ้าของบอท", http.StatusForbidden)
+			return
+		}
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		render(w, "owner", page{CSRF: sess.csrf})
+		return
+	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	if len(parts) != 3 || parts[0] != "guild" || !config.Snowflake(parts[1]) {
 		http.NotFound(w, r)
@@ -280,8 +293,12 @@ func (s *Server) authorized(ctx context.Context, user, guild string) bool {
 	}
 	return false
 }
+func (s *Server) isBotOwner(session loginSession) bool {
+	return config.Snowflake(session.user) && session.user == s.cfg.BotConfig.BotOwnerID
+}
+
 func (s *Server) home(w http.ResponseWriter, r *http.Request, session loginSession) {
-	p := page{CSRF: session.csrf}
+	p := page{CSRF: session.csrf, BotOwner: s.isBotOwner(session)}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	for _, g := range session.guilds {
@@ -414,6 +431,7 @@ type moduleView struct {
 }
 type healthView struct{ Name, State, Detail string }
 type page struct {
+	BotOwner                    bool
 	CSRF, Guild, Ready, Warning string
 	Reports                     []healthView
 	WelcomeAllowed              bool
