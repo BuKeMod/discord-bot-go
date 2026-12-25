@@ -13,18 +13,19 @@ import (
 )
 
 type Config struct {
-	Token, GuildID, DBPath   string
-	WelcomeEnabled           bool
-	RolesEnabled             bool
-	MemberLogsEnabled        bool
-	MessageLogsEnabled       bool
-	TicketTranscriptsEnabled bool
-	GlobalCommands           bool
-	MultiGuild               bool
-	BotStatus                string
-	Warnings                 []string
-	AllowedGuilds            []string
-	DeniedModules            map[string][]string
+	Token, GuildID, DBPath                   string
+	DashboardClientID, DashboardClientSecret string
+	WelcomeEnabled                           bool
+	RolesEnabled                             bool
+	MemberLogsEnabled                        bool
+	MessageLogsEnabled                       bool
+	TicketTranscriptsEnabled                 bool
+	GlobalCommands                           bool
+	MultiGuild                               bool
+	BotStatus                                string
+	Warnings                                 []string
+	AllowedGuilds                            []string
+	DeniedModules                            map[string][]string
 }
 
 // HasMessageContent reports whether the running bot has the privileged intent needed to read ticket transcripts.
@@ -242,6 +243,8 @@ func parseScope(getenv func(string) string, guildConfigured bool, groups ...stri
 	if c.MultiGuild && !c.GlobalCommands {
 		return c, fmt.Errorf("MULTI_GUILD=true requires GLOBAL_COMMANDS=true")
 	}
+	c.DashboardClientID = strings.TrimSpace(getenv("DASHBOARD_CLIENT_ID"))
+	c.DashboardClientSecret = strings.TrimSpace(getenv("DASHBOARD_CLIENT_SECRET"))
 	c.BotStatus = strings.TrimSpace(getenv("BOT_STATUS"))
 	if c.BotStatus == "" {
 		c.BotStatus = "/help"

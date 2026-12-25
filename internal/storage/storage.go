@@ -214,6 +214,31 @@ func (s *Store) SetWelcome(ctx context.Context, guild string, w Welcome) error {
 	_, err := s.db.ExecContext(ctx, "INSERT INTO welcome VALUES(?,?,?) ON CONFLICT(guild) DO UPDATE SET channel=excluded.channel,message=excluded.message", guild, w.Channel, w.Message)
 	return err
 }
+
+// CompareAndSetWelcome refuses to overwrite a setting changed since it was read.
+func (s *Store) CompareAndSetWelcome(ctx context.Context, guild string, old, next Welcome) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var current Welcome
+	err = tx.QueryRowContext(ctx, "SELECT channel,message FROM welcome WHERE guild=?", guild).Scan(&current.Channel, &current.Message)
+	if err != nil && err != sql.ErrNoRows {
+		return false, err
+	}
+	if current != old {
+		return false, nil
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO welcome VALUES(?,?,?) ON CONFLICT(guild) DO UPDATE SET channel=excluded.channel,message=excluded.message", guild, next.Channel, next.Message)
+	if err != nil {
+		return false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
 func (s *Store) Allow(ctx context.Context, guild, role string, allow bool) error {
 	query := "DELETE FROM allowed_roles WHERE guild=? AND role=?"
 	if allow {

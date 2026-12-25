@@ -1,0 +1,112 @@
+{{define "header"}}
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Bot Dashboard</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <a href="/">Bot Dashboard</a>
+  {{if .CSRF}}
+  <form method="post" action="/logout">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button>ออกจากระบบ</button>
+  </form>
+  {{end}}
+</header>
+<main>
+  {{if .Guild}}
+  <nav>
+    <a href="/">เซิร์ฟเวอร์</a>
+    <a href="/guild/{{.Guild}}/overview">ภาพรวม</a>
+    <a href="/guild/{{.Guild}}/modules">ระบบ</a>
+    <a href="/guild/{{.Guild}}/welcome">ต้อนรับ</a>
+  </nav>
+  {{end}}
+{{end}}
+
+{{define "footer"}}</main></body></html>{{end}}
+
+{{define "login"}}
+{{template "header" .}}
+<h1>จัดการบอท</h1>
+<p>เข้าสู่ระบบด้วย Discord เพื่อจัดการเซิร์ฟเวอร์ที่คุณเป็นผู้ดูแล</p>
+<a class="button" href="/login">เข้าสู่ระบบด้วย Discord</a>
+{{template "footer" .}}
+{{end}}
+
+{{define "home"}}
+{{template "header" .}}
+<h1>เลือกเซิร์ฟเวอร์</h1>
+<p>แสดงเซิร์ฟเวอร์ที่บอทเข้าถึงได้และคุณมีสิทธิ์ Administrator</p>
+{{range .Guilds}}
+<article><a href="/guild/{{.ID}}/overview">{{.Name}}</a></article>
+{{else}}
+<p>ไม่พบเซิร์ฟเวอร์ที่จัดการได้ ตรวจสอบสิทธิ์และว่าบอทอยู่ในเซิร์ฟเวอร์</p>
+{{end}}
+{{template "footer" .}}
+{{end}}
+
+{{define "overview"}}
+{{template "header" .}}
+<h1>ภาพรวม</h1>
+<article>สถานะบอท: <strong>{{.Ready}}</strong></article>
+{{if .Warning}}<article class="warning">{{.Warning}}</article>{{end}}
+{{if .WelcomeAllowed}}<p>ห้องต้อนรับ: {{if .Welcome.Channel}}{{.Welcome.Channel}}{{else}}ยังไม่ได้ตั้งค่า{{end}}</p>{{end}}
+<h2>ความพร้อมของระบบ</h2>
+{{range .Reports}}
+<article><strong>{{.Name}}</strong> · {{.State}}<p>{{.Detail}}</p></article>
+{{else}}
+<p>ไม่มีรายงานความพร้อม</p>
+{{end}}
+{{template "footer" .}}
+{{end}}
+
+{{define "modules"}}
+{{template "header" .}}
+<h1>ระบบของบอท</h1>
+<p>การปิดระบบอาจหยุดคำสั่งและงานที่กำลังทำอยู่ รวมถึง Ticket ที่ยังเปิด</p>
+{{range .Modules}}
+<article>
+  <h2>{{.Name}}</h2>
+  <p>{{.Description}}</p>
+  {{if .Allowed}}
+  <p>สถานะ: {{if .Enabled}}เปิด{{else}}ปิด{{end}}</p>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="module" value="{{.Key}}">
+    <input type="hidden" name="enabled" value="{{if .Enabled}}false{{else}}true{{end}}">
+    {{if .Enabled}}<label><input type="checkbox" name="confirm" value="yes" required> ยืนยันปิดระบบนี้</label>{{end}}
+    <button>{{if .Enabled}}ปิด{{else}}เปิด{{end}}</button>
+  </form>
+  {{else}}
+  <p>จำกัดโดยเจ้าของบอท</p>
+  {{end}}
+</article>
+{{end}}
+{{template "footer" .}}
+{{end}}
+
+{{define "welcome"}}
+{{template "header" .}}
+<h1>ต้อนรับสมาชิก</h1>
+{{if .Warning}}<p class="warning">{{.Warning}}</p>{{end}}
+<form method="post">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="old_channel" value="{{.Welcome.Channel}}">
+  <input type="hidden" name="old_message" value="{{.Welcome.Message}}">
+  <label>ห้องข้อความ
+    <select name="channel" required>
+      <option value="">เลือกห้อง</option>
+      {{range .Channels}}<option value="{{.ID}}" {{if eq .ID $.Welcome.Channel}}selected{{end}}>{{.Name}}</option>{{end}}
+    </select>
+  </label>
+  <label>ข้อความ <textarea name="message" maxlength="1500" rows="5">{{.Welcome.Message}}</textarea></label>
+  <p>ใช้ {user} แทนสมาชิก และ {server} แทนชื่อเซิร์ฟเวอร์ หากเว้นว่างจะใช้ข้อความเริ่มต้น</p>
+  <button>บันทึก</button>
+</form>
+{{template "footer" .}}
+{{end}}

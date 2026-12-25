@@ -2,10 +2,12 @@ package welcome
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/bwmarrin/discordgo"
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/featureutil"
+	"personal-discord-bot/internal/guildsettings"
 	"personal-discord-bot/internal/storage"
 )
 
@@ -49,26 +51,14 @@ func (h *handler) configure(ctx context.Context, s *discordgo.Session, guild str
 		if o["channel"] == "" {
 			return "กรุณาเลือกห้องต้อนรับ", nil
 		}
-		c, err := s.Channel(o["channel"], discordgo.WithContext(ctx))
-		if err != nil {
-			return "", err
-		}
-		if c.GuildID != guild || c.Type != discordgo.ChannelTypeGuildText {
+		err := guildsettings.SetWelcome(ctx, h.Store, s, h.BotID, guild, o["channel"], o["message"])
+		if errors.Is(err, guildsettings.ErrWelcomeChannel) {
 			return "เลือกห้องข้อความ ในเซิร์ฟเวอร์นี้", nil
 		}
-		needed := int64(discordgo.PermissionViewChannel | discordgo.PermissionSendMessages)
-		ok, err := featureutil.BotHasChannelPermissions(ctx, s, guild, h.BotID, c, needed)
-		if err != nil {
-			return "", err
-		}
-		if !ok {
+		if errors.Is(err, guildsettings.ErrWelcomePermissions) {
 			return "บอทต้องมี View Channel และ Send Messages ในห้องนี้", nil
 		}
-		message := o["message"]
-		if message == "" {
-			message = "ยินดีต้อนรับ {user} เข้าสู่ {server}!"
-		}
-		return "บันทึกการต้อนรับแล้ว", h.Store.SetWelcome(ctx, guild, storage.Welcome{Channel: c.ID, Message: message})
+		return "บันทึกการต้อนรับแล้ว", err
 	}
 	return "กรุณาเลือกการทำงานอีกครั้ง", nil
 }

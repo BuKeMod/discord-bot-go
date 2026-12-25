@@ -359,8 +359,13 @@ func CanUse(d *discordgo.ApplicationCommand, m *discordgo.Member) bool {
 // NotifyGroupDisabled ends active sessions immediately after the guild setting commits.
 // An empty key indicates that the administrator disabled all toggleable groups.
 func NotifyGroupDisabled(ctx context.Context, guild, key string) {
-	r, ok := ctx.Value(registryKey{}).(*Registry)
-	if !ok {
+	r, _ := ctx.Value(registryKey{}).(*Registry)
+	r.NotifyGroupDisabled(guild, key)
+}
+
+// NotifyGroupDisabled ends active sessions after a setting is disabled by any UI.
+func (r *Registry) NotifyGroupDisabled(guild, key string) {
+	if r == nil {
 		return
 	}
 	for _, m := range r.modules {

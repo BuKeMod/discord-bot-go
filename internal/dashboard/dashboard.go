@@ -1,0 +1,431 @@
+// Package dashboard serves the optional, local-only administration interface.
+package dashboard
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/bwmarrin/discordgo"
+	"personal-discord-bot/internal/config"
+	"personal-discord-bot/internal/feature"
+	"personal-discord-bot/internal/guildsettings"
+	"personal-discord-bot/internal/storage"
+)
+
+type Config struct {
+	ClientID, ClientSecret string
+	Port                   int
+	BotID                  string
+	BotConfig              config.Config
+	Ready                  func(context.Context) error
+}
+type loginSession struct {
+	user    string
+	guilds  []oauthGuild
+	csrf    string
+	expires time.Time
+}
+type pendingLogin struct{ expires time.Time }
+type Server struct {
+	cfg      Config
+	discord  *discordgo.Session
+	store    *storage.Store
+	registry *feature.Registry
+	oauth    *oauthClient
+	mu       sync.Mutex
+	sessions map[string]loginSession
+	pending  map[string]pendingLogin
+	host     string
+}
+
+func New(cfg Config, discord *discordgo.Session, store *storage.Store, registry *feature.Registry) (*Server, error) {
+	if cfg.ClientID == "" || cfg.ClientSecret == "" || cfg.Port < 1 || cfg.Port > 65535 || discord == nil || store == nil || registry == nil {
+		return nil, errors.New("dashboard requires client ID, client secret, port, Discord, storage and registry")
+	}
+	host := net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.Port))
+	return &Server{cfg: cfg, discord: discord, store: store, registry: registry, oauth: newOAuth(cfg.ClientID, cfg.ClientSecret, "http://"+host+"/oauth/callback"), sessions: map[string]loginSession{}, pending: map[string]pendingLogin{}, host: host}, nil
+}
+func (s *Server) Listen() (*http.Server, error) {
+	ln, err := net.Listen("tcp4", s.host)
+	if err != nil {
+		return nil, err
+	}
+	server := &http.Server{Handler: s, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 16}
+	go func() { _ = server.Serve(ln) }()
+	return server, nil
+}
+func randomToken() (string, error) {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b[:]), nil
+}
+func cookie(w http.ResponseWriter, name, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: maxAge})
+}
+func (s *Server) cleanup(now time.Time) {
+	for k, v := range s.sessions {
+		if !now.Before(v.expires) {
+			delete(s.sessions, k)
+		}
+	}
+	for k, v := range s.pending {
+		if !now.Before(v.expires) {
+			delete(s.pending, k)
+		}
+	}
+}
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Host != s.host {
+		http.Error(w, "invalid host", http.StatusForbidden)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 65536)
+	if r.URL.Path == "/style.css" && r.Method == http.MethodGet {
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		fmt.Fprint(w, style)
+		return
+	}
+	if r.URL.Path == "/login" && r.Method == http.MethodGet {
+		s.login(w, r)
+		return
+	}
+	if r.URL.Path == "/oauth/callback" && r.Method == http.MethodGet {
+		s.callback(w, r)
+		return
+	}
+	sess, ok := s.session(r)
+	if !ok {
+		if r.URL.Path == "/" && r.Method == http.MethodGet {
+			render(w, "login", page{})
+			return
+		}
+		http.Error(w, "กรุณาเข้าสู่ระบบ", http.StatusUnauthorized)
+		return
+	}
+	if r.Method == http.MethodPost {
+		if err := r.ParseForm(); err != nil || subtle.ConstantTimeCompare([]byte(r.PostForm.Get("csrf")), []byte(sess.csrf)) != 1 {
+			http.Error(w, "invalid request", http.StatusForbidden)
+			return
+		}
+	}
+	if r.URL.Path == "/logout" && r.Method == http.MethodPost {
+		c, _ := r.Cookie("dashboard_session")
+		s.mu.Lock()
+		delete(s.sessions, c.Value)
+		s.mu.Unlock()
+		cookie(w, "dashboard_session", "", -1)
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	if r.URL.Path == "/" && r.Method == http.MethodGet {
+		s.home(w, r, sess)
+		return
+	}
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(parts) != 3 || parts[0] != "guild" || !config.Snowflake(parts[1]) {
+		http.NotFound(w, r)
+		return
+	}
+	guildID := parts[1]
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	if !s.authorized(ctx, sess.user, guildID) {
+		http.Error(w, "ไม่สามารถยืนยันสิทธิ์ในเซิร์ฟเวอร์นี้", http.StatusForbidden)
+		return
+	}
+	switch {
+	case parts[2] == "overview" && r.Method == http.MethodGet:
+		s.overview(w, r, ctx, sess, guildID)
+	case parts[2] == "modules" && r.Method == http.MethodGet:
+		s.modules(w, r, ctx, sess, guildID)
+	case parts[2] == "modules" && r.Method == http.MethodPost:
+		s.setModule(w, r, ctx, guildID)
+	case parts[2] == "welcome" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
+		if !s.store.GroupAllowed(guildID, "welcome") {
+			http.Error(w, "ระบบต้อนรับถูกจำกัดโดยเจ้าของบอท", http.StatusForbidden)
+			return
+		}
+		if r.Method == http.MethodGet {
+			s.welcome(w, r, ctx, sess, guildID)
+		} else {
+			s.setWelcome(w, r, ctx, guildID)
+		}
+	default:
+		http.NotFound(w, r)
+	}
+}
+func (s *Server) session(r *http.Request) (loginSession, bool) {
+	c, e := r.Cookie("dashboard_session")
+	if e != nil {
+		return loginSession{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cleanup(time.Now())
+	v, ok := s.sessions[c.Value]
+	return v, ok
+}
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	state, err := randomToken()
+	if err != nil {
+		http.Error(w, "login unavailable", 500)
+		return
+	}
+	s.mu.Lock()
+	s.cleanup(time.Now())
+	if len(s.pending) >= 1024 {
+		s.mu.Unlock()
+		http.Error(w, "busy", 503)
+		return
+	}
+	s.pending[state] = pendingLogin{time.Now().Add(5 * time.Minute)}
+	s.mu.Unlock()
+	cookie(w, "dashboard_oauth", state, 300)
+	http.Redirect(w, r, s.oauth.authorizeURL(state), http.StatusFound)
+}
+func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
+	c, err := r.Cookie("dashboard_oauth")
+	state := r.URL.Query().Get("state")
+	cookie(w, "dashboard_oauth", "", -1)
+	if err != nil || state == "" || subtle.ConstantTimeCompare([]byte(c.Value), []byte(state)) != 1 {
+		http.Error(w, "invalid login state", 400)
+		return
+	}
+	s.mu.Lock()
+	s.cleanup(time.Now())
+	_, ok := s.pending[state]
+	delete(s.pending, state)
+	s.mu.Unlock()
+	if !ok {
+		http.Error(w, "expired login", 400)
+		return
+	}
+	code := r.URL.Query().Get("code")
+	if code == "" {
+		http.Error(w, "login cancelled", 400)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	user, guilds, err := s.oauth.identity(ctx, code)
+	if err != nil {
+		http.Error(w, "Discord login failed", 502)
+		return
+	}
+	id, e1 := randomToken()
+	csrf, e2 := randomToken()
+	if e1 != nil || e2 != nil {
+		http.Error(w, "login unavailable", 500)
+		return
+	}
+	s.mu.Lock()
+	s.cleanup(time.Now())
+	if len(s.sessions) >= 1024 {
+		s.mu.Unlock()
+		http.Error(w, "busy", 503)
+		return
+	}
+	s.sessions[id] = loginSession{user: user, guilds: guilds, csrf: csrf, expires: time.Now().Add(8 * time.Hour)}
+	s.mu.Unlock()
+	cookie(w, "dashboard_session", id, 8*60*60)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// authorized fetches current membership and roles on every guild request. A failed
+// Discord request denies access, including when the bot leaves the guild.
+func (s *Server) authorized(ctx context.Context, user, guild string) bool {
+	if !s.store.GuildAllowed(guild) || (!s.cfg.BotConfig.MultiGuild && guild != s.cfg.BotConfig.GuildID) {
+		return false
+	}
+	g, err := s.discord.Guild(guild, discordgo.WithContext(ctx))
+	if err != nil || g == nil || g.ID != guild {
+		return false
+	}
+	member, err := s.discord.GuildMember(guild, user, discordgo.WithContext(ctx))
+	if err != nil || member == nil {
+		return false
+	}
+	if g.OwnerID == user {
+		return true
+	}
+	roles, err := s.discord.GuildRoles(guild, discordgo.WithContext(ctx))
+	if err != nil {
+		return false
+	}
+	assigned := map[string]bool{guild: true}
+	for _, id := range member.Roles {
+		assigned[id] = true
+	}
+	for _, role := range roles {
+		if role != nil && assigned[role.ID] && role.Permissions&discordgo.PermissionAdministrator != 0 {
+			return true
+		}
+	}
+	return false
+}
+func (s *Server) home(w http.ResponseWriter, r *http.Request, session loginSession) {
+	p := page{CSRF: session.csrf}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	for _, g := range session.guilds {
+		if s.authorized(ctx, session.user, g.ID) {
+			p.Guilds = append(p.Guilds, g)
+		}
+	}
+	render(w, "home", p)
+}
+func (s *Server) overview(w http.ResponseWriter, r *http.Request, ctx context.Context, session loginSession, guild string) {
+	p := page{CSRF: session.csrf, Guild: guild, Ready: "ไม่ทราบ"}
+	if s.cfg.Ready != nil {
+		if s.cfg.Ready(ctx) == nil {
+			p.Ready = "พร้อม"
+		} else {
+			p.Ready = "ยังไม่พร้อม"
+		}
+	}
+	p.WelcomeAllowed = s.store.GroupAllowed(guild, "welcome")
+	if p.WelcomeAllowed {
+		wlc, err := s.store.Welcome(ctx, guild)
+		if err != nil {
+			http.Error(w, "อ่านข้อมูลไม่ได้", 500)
+			return
+		}
+		p.Welcome = wlc
+		if !s.cfg.BotConfig.WelcomeEnabled && !s.cfg.BotConfig.MemberLogsEnabled {
+			p.Warning = "ยังไม่ได้เปิด Server Members Intent สำหรับระบบต้อนรับ"
+		} else if wlc.Channel == "" {
+			p.Warning = "ยังไม่ได้เลือกห้องต้อนรับ"
+		}
+	}
+	for _, module := range s.registry.Catalog() {
+		if len(p.Reports) >= 20 {
+			break
+		}
+		if module.Health == nil || (module.Group != "" && !s.store.GroupAllowed(guild, module.Group)) {
+			continue
+		}
+		if module.Group != "" {
+			enabled, err := s.store.ModuleEnabled(ctx, guild, module.Group)
+			if err != nil {
+				p.Reports = append(p.Reports, healthView{Name: module.Descriptor.Name, State: "error", Detail: "อ่านสถานะไม่ได้"})
+				continue
+			}
+			if !enabled {
+				p.Reports = append(p.Reports, healthView{Name: module.Descriptor.Name, State: "disabled", Detail: "ปิดอยู่"})
+				continue
+			}
+		}
+		checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		report := module.Health.Check(checkCtx, s.discord, guild)
+		cancel()
+		p.Reports = append(p.Reports, healthView{Name: module.Descriptor.Name, State: report.State, Detail: report.Detail})
+	}
+	render(w, "overview", p)
+}
+func (s *Server) modules(w http.ResponseWriter, r *http.Request, ctx context.Context, session loginSession, guild string) {
+	states, err := s.store.GetGuildModules(ctx, guild)
+	if err != nil {
+		http.Error(w, "อ่านข้อมูลไม่ได้", 500)
+		return
+	}
+	p := page{CSRF: session.csrf, Guild: guild}
+	for _, g := range guildsettings.ModuleOptions(s.registry) {
+		p.Modules = append(p.Modules, moduleView{Key: g.Key, Name: g.Name, Description: g.Description, Enabled: states[g.Key], Allowed: s.store.GroupAllowed(guild, g.Key)})
+	}
+	render(w, "modules", p)
+}
+func (s *Server) setModule(w http.ResponseWriter, r *http.Request, ctx context.Context, guild string) {
+	v := r.PostForm.Get("enabled")
+	if v != "true" && v != "false" {
+		http.Error(w, "invalid value", 400)
+		return
+	}
+	if v == "false" && r.PostForm.Get("confirm") != "yes" {
+		http.Error(w, "confirmation required", 400)
+		return
+	}
+	if err := guildsettings.SetModule(ctx, s.store, s.registry, guild, r.PostForm.Get("module"), v == "true"); err != nil {
+		http.Error(w, "บันทึกไม่ได้", 400)
+		return
+	}
+	http.Redirect(w, r, "/guild/"+guild+"/modules", http.StatusSeeOther)
+}
+func (s *Server) welcome(w http.ResponseWriter, r *http.Request, ctx context.Context, session loginSession, guild string) {
+	val, err := s.store.Welcome(ctx, guild)
+	if err != nil {
+		http.Error(w, "อ่านข้อมูลไม่ได้", 500)
+		return
+	}
+	channels, err := s.discord.GuildChannels(guild, discordgo.WithContext(ctx))
+	if err != nil {
+		http.Error(w, "อ่านห้องไม่ได้", 502)
+		return
+	}
+	p := page{CSRF: session.csrf, Guild: guild, Welcome: val}
+	if !s.cfg.BotConfig.WelcomeEnabled && !s.cfg.BotConfig.MemberLogsEnabled {
+		p.Warning = "ต้องเปิด Server Members Intent และเริ่มบอทใหม่ก่อนจึงส่งข้อความได้"
+	}
+	for _, c := range channels {
+		if c != nil && c.GuildID == guild && c.Type == discordgo.ChannelTypeGuildText {
+			p.Channels = append(p.Channels, c)
+		}
+	}
+	render(w, "welcome", p)
+}
+func (s *Server) setWelcome(w http.ResponseWriter, r *http.Request, ctx context.Context, guild string) {
+	message := r.PostForm.Get("message")
+	if utf8.RuneCountInString(message) > 1500 {
+		http.Error(w, "ข้อความยาวเกิน 1500 ตัวอักษร", 400)
+		return
+	}
+	old := storage.Welcome{Channel: r.PostForm.Get("old_channel"), Message: r.PostForm.Get("old_message")}
+	ok, err := guildsettings.SetWelcomeIfUnchanged(ctx, s.store, s.discord, s.cfg.BotID, guild, r.PostForm.Get("channel"), message, old)
+	if err != nil {
+		http.Error(w, "บันทึกไม่ได้ ตรวจห้องและสิทธิ์บอท", 400)
+		return
+	}
+	if !ok {
+		http.Error(w, "การตั้งค่าถูกเปลี่ยนแล้ว กรุณาโหลดหน้าใหม่", http.StatusConflict)
+		return
+	}
+	http.Redirect(w, r, "/guild/"+guild+"/welcome", http.StatusSeeOther)
+}
+
+type moduleView struct {
+	Key, Name, Description string
+	Enabled, Allowed       bool
+}
+type healthView struct{ Name, State, Detail string }
+type page struct {
+	CSRF, Guild, Ready, Warning string
+	Reports                     []healthView
+	WelcomeAllowed              bool
+	Guilds                      []oauthGuild
+	Modules                     []moduleView
+	Welcome                     storage.Welcome
+	Channels                    []*discordgo.Channel
+}
+
+func render(w http.ResponseWriter, name string, p page) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := templates.ExecuteTemplate(w, name, p); err != nil {
+		return
+	}
+}

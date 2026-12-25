@@ -18,6 +18,7 @@ import (
 	"personal-discord-bot/features"
 	"personal-discord-bot/internal/commands"
 	"personal-discord-bot/internal/config"
+	"personal-discord-bot/internal/dashboard"
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/guildmodule"
 	"personal-discord-bot/internal/storage"
@@ -45,6 +46,8 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	probeDB := flags.String("probe-db", "", "Test a disposable database copy with -doctor")
 	health := flags.Bool("health", false, "Check readiness of the running local bot")
 	serveReadiness := flags.Bool("serve-health", false, "Serve readiness on 127.0.0.1:8765")
+	serveDashboard := flags.Bool("dashboard", false, "Serve the dashboard on localhost (requires Discord OAuth credentials)")
+	dashboardPort := flags.Int("dashboard-port", 8080, "Local dashboard port")
 	version := flags.Bool("version", false, "Show build version and platform")
 	preview := flags.Bool("plan", false, "Preview Discord command changes without writing")
 	prune := flags.Bool("prune", false, "Delete obsolete slash commands in the target scope during sync")
@@ -209,6 +212,9 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 			}
 		}
 	}
+	if *serveDashboard && (c.DashboardClientID != me.ID || c.DashboardClientSecret == "" || *dashboardPort < 1 || *dashboardPort > 65535) {
+		return errors.New("dashboard requires DASHBOARD_CLIENT_ID matching the bot application ID, DASHBOARD_CLIENT_SECRET and a valid port")
+	}
 	slog.Info("authenticated as", "bot_username", me.Username, "bot_id", me.ID)
 	if *doctor {
 		c = runtimeConfig(ctx, s, c)
@@ -369,6 +375,18 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	if *syncCommands {
 		err = registerCommands(registry)
 	}
+	var dashboardServer *http.Server
+	if err == nil && *serveDashboard {
+		var app *dashboard.Server
+		app, err = dashboard.New(dashboard.Config{ClientID: c.DashboardClientID, ClientSecret: c.DashboardClientSecret, Port: *dashboardPort, BotID: me.ID, BotConfig: c, Ready: func(ctx context.Context) error { return readiness(ctx, store.SQL(), monitor.ready) }}, s, store, registry)
+		if err == nil {
+			dashboardServer, err = app.Listen()
+			if err == nil {
+				defer dashboardServer.Close()
+				slog.Info("local dashboard started", "address", fmt.Sprintf("http://127.0.0.1:%d", *dashboardPort))
+			}
+		}
+	}
 	if err == nil {
 		if *serveReadiness {
 			var server *http.Server
@@ -393,6 +411,9 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	slog.Info("bot started", "multi_guild", c.MultiGuild, "guild", c.GuildID, "members_intent", c.WelcomeEnabled)
 	<-ctx.Done()
 	slog.Info("shutting down")
+	if dashboardServer != nil {
+		_ = dashboardServer.Close()
+	}
 	stopWork()
 	registry.Stop()
 	return s.Close()

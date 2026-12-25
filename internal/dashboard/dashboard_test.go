@@ -1,0 +1,203 @@
+package dashboard
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bwmarrin/discordgo"
+	"personal-discord-bot/internal/config"
+	"personal-discord-bot/internal/feature"
+	"personal-discord-bot/internal/storage"
+)
+
+const guildA = "123456789012345678"
+const guildB = "223456789012345678"
+const userID = "323456789012345678"
+
+type roundTrip func(*http.Request) (int, string)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) {
+	status, body := f(r)
+	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+}
+func testServer(t *testing.T) (*Server, *bool) {
+	t.Helper()
+	store, e := storage.Open(filepath.Join(t.TempDir(), "db"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { store.Close() })
+	store.ConfigureGuilds([]string{guildA, guildB}, map[string][]string{guildB: {"party", "welcome"}}, nil)
+	d, _ := discordgo.New("Bot token")
+	admin := true
+	d.Client = &http.Client{Transport: roundTrip(func(r *http.Request) (int, string) {
+		p := r.URL.Path
+		switch {
+		case strings.Contains(p, "/guilds/") && strings.HasSuffix(p, "/members/"+userID):
+			return 200, `{"roles":["admin"]}`
+		case strings.Contains(p, "/guilds/") && strings.HasSuffix(p, "/roles"):
+			if admin {
+				return 200, `[{"id":"admin","permissions":"8"}]`
+			}
+			return 200, `[{"id":"admin","permissions":"0"}]`
+		case strings.Contains(p, "/guilds/") && !strings.Contains(p, "/members/"):
+			g := p[strings.LastIndex(p, "/")+1:]
+			return 200, fmt.Sprintf(`{"id":%q,"owner_id":"other"}`, g)
+		default:
+			return 404, `{}`
+		}
+	})}
+	reg, e := feature.New()
+	if e != nil {
+		t.Fatal(e)
+	}
+	s, e := New(Config{ClientID: "id", ClientSecret: "secret", Port: 8080, BotConfig: config.Config{MultiGuild: true}}, d, store, reg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	s.sessions["session"] = loginSession{user: userID, csrf: "csrf", guilds: []oauthGuild{{ID: guildA, Name: "<test>"}, {ID: guildB, Name: "B"}}, expires: time.Now().Add(time.Hour)}
+	return s, &admin
+}
+func request(s *Server, method, path string, values url.Values, withSession bool) *httptest.ResponseRecorder {
+	var body io.Reader
+	if values != nil {
+		body = strings.NewReader(values.Encode())
+	}
+	r := httptest.NewRequest(method, "http://127.0.0.1:8080"+path, body)
+	if values != nil {
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	if withSession {
+		r.AddCookie(&http.Cookie{Name: "dashboard_session", Value: "session"})
+	}
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	return w
+}
+func TestAuthorizationCSRFAndRestrictions(t *testing.T) {
+	s, admin := testServer(t)
+	path := "/guild/" + guildA + "/modules"
+	if w := request(s, "GET", path, nil, false); w.Code != 401 {
+		t.Fatal(w.Code)
+	}
+	w := request(s, "GET", "/", nil, true)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "&lt;test&gt;") {
+		t.Fatalf("home %d %s", w.Code, w.Body)
+	}
+	if w := request(s, "GET", path, nil, true); w.Code != 200 || !strings.Contains(w.Body.String(), "party") {
+		t.Fatalf("modules page %d %s", w.Code, w.Body)
+	}
+	values := url.Values{"module": {"party"}, "enabled": {"false"}, "confirm": {"yes"}}
+	if w = request(s, "POST", path, values, true); w.Code != 403 {
+		t.Fatalf("csrf %d", w.Code)
+	}
+	values.Set("csrf", "csrf")
+	if w = request(s, "POST", path, values, true); w.Code != 303 {
+		t.Fatalf("set %d %s", w.Code, w.Body)
+	}
+	enabled, e := s.store.ModuleEnabled(context.Background(), guildA, "party")
+	if e != nil || enabled {
+		t.Fatalf("module %v %v", enabled, e)
+	}
+	if w = request(s, "POST", "/guild/"+guildB+"/modules", values, true); w.Code != 400 {
+		t.Fatalf("owner restriction %d", w.Code)
+	}
+	if w = request(s, "GET", "/guild/"+guildB+"/welcome", nil, true); w.Code != 403 {
+		t.Fatalf("owner welcome restriction %d", w.Code)
+	}
+	*admin = false
+	if w = request(s, "GET", path, nil, true); w.Code != 403 {
+		t.Fatalf("revoked %d", w.Code)
+	}
+	if w = request(s, "POST", path, values, true); w.Code != 403 {
+		t.Fatalf("revoked write %d", w.Code)
+	}
+	r := httptest.NewRequest("GET", "http://evil.example/", nil)
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Fatalf("host %d", w.Code)
+	}
+}
+func TestOAuthStateAndLogout(t *testing.T) {
+	s, _ := testServer(t)
+	s.oauth.client = &http.Client{Transport: roundTrip(func(r *http.Request) (int, string) {
+		switch r.URL.Path {
+		case "/api/v10/oauth2/token":
+			return 200, `{"access_token":"token","token_type":"Bearer"}`
+		case "/api/v10/users/@me":
+			return 200, `{"id":"` + userID + `"}`
+		case "/api/v10/users/@me/guilds":
+			return 200, `[{"id":"` + guildA + `","name":"A"}]`
+		default:
+			return 404, `{}`
+		}
+	})}
+	start := request(s, "GET", "/login", nil, false)
+	if start.Code != 302 {
+		t.Fatal(start.Code)
+	}
+	loc, e := url.Parse(start.Header().Get("Location"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	state := loc.Query().Get("state")
+	var stateCookie *http.Cookie
+	for _, c := range start.Result().Cookies() {
+		if c.Name == "dashboard_oauth" {
+			stateCookie = c
+		}
+	}
+	if stateCookie == nil || state == "" {
+		t.Fatal("missing state")
+	}
+	callback := func(st string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "http://127.0.0.1:8080/oauth/callback?state="+url.QueryEscape(st)+"&code=code", nil)
+		r.AddCookie(stateCookie)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		return w
+	}
+	if w := callback("wrong"); w.Code != 400 {
+		t.Fatal(w.Code)
+	}
+	w := callback(state)
+	if w.Code != 303 {
+		t.Fatalf("callback %d %s", w.Code, w.Body)
+	}
+	if w := callback(state); w.Code != 400 {
+		t.Fatalf("replay %d", w.Code)
+	}
+	var sessCookie *http.Cookie
+	for _, c := range w.Result().Cookies() {
+		if c.Name == "dashboard_session" {
+			sessCookie = c
+		}
+	}
+	if sessCookie == nil || !sessCookie.HttpOnly {
+		t.Fatal("missing session cookie")
+	}
+	session := s.sessions[sessCookie.Value]
+	if session.user != userID {
+		t.Fatal("wrong user")
+	}
+	r := httptest.NewRequest("POST", "http://127.0.0.1:8080/logout", strings.NewReader(url.Values{"csrf": {session.csrf}}.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.AddCookie(sessCookie)
+	out := httptest.NewRecorder()
+	s.ServeHTTP(out, r)
+	if out.Code != 303 {
+		t.Fatal(out.Code)
+	}
+	if _, ok := s.sessions[sessCookie.Value]; ok {
+		t.Fatal("session not deleted")
+	}
+}

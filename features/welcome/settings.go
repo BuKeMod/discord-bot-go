@@ -2,9 +2,11 @@ package welcome
 
 import (
 	"context"
+	"errors"
 	"github.com/bwmarrin/discordgo"
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/featureutil"
+	"personal-discord-bot/internal/guildsettings"
 	"personal-discord-bot/internal/storage"
 )
 
@@ -47,27 +49,19 @@ func (h *handler) Handle(ctx context.Context, s *discordgo.Session, i *discordgo
 	if i.MessageComponentData().CustomID != "settings:welcome:channel" || len(v) != 1 {
 		return welcomeReply(s, i, "ตัวเลือกไม่ถูกต้อง")
 	}
-	c, e := s.Channel(v[0], discordgo.WithContext(ctx))
-	if e != nil || c == nil || c.ID != v[0] || c.GuildID != i.GuildID || c.Type != discordgo.ChannelTypeGuildText {
-		return welcomeReply(s, i, "เลือกห้องข้อความในเซิร์ฟเวอร์นี้เท่านั้น")
-	}
-	ok, e := featureutil.BotHasChannelPermissions(ctx, s, i.GuildID, h.BotID, c, discordgo.PermissionViewChannel|discordgo.PermissionSendMessages)
-	if e != nil {
-		return e
-	}
-	if !ok {
-		return welcomeReply(s, i, "ให้บอตดูห้องและส่งข้อความได้ก่อน")
-	}
 	w, e := h.Store.Welcome(ctx, i.GuildID)
 	if e != nil {
 		return e
 	}
-	if w.Message == "" {
-		w.Message = "ยินดีต้อนรับ {user} เข้าสู่ {server}!"
+	e = guildsettings.SetWelcome(ctx, h.Store, s, h.BotID, i.GuildID, v[0], w.Message)
+	if errors.Is(e, guildsettings.ErrWelcomeChannel) {
+		return welcomeReply(s, i, "เลือกห้องข้อความในเซิร์ฟเวอร์นี้เท่านั้น")
 	}
-	w.Channel = c.ID
-	if err := h.Store.SetWelcome(ctx, i.GuildID, w); err != nil {
-		return err
+	if errors.Is(e, guildsettings.ErrWelcomePermissions) {
+		return welcomeReply(s, i, "ให้บอตดูห้องและส่งข้อความได้ก่อน")
+	}
+	if e != nil {
+		return e
 	}
 	return h.Render(ctx, s, i)
 }

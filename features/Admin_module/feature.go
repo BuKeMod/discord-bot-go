@@ -11,6 +11,7 @@ import (
 	"personal-discord-bot/internal/feature"
 	u "personal-discord-bot/internal/featureutil"
 	"personal-discord-bot/internal/guildmodule"
+	"personal-discord-bot/internal/guildsettings"
 	"personal-discord-bot/internal/storage"
 )
 
@@ -130,11 +131,8 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 			return true, respondModuleFailure(s, i)
 		}
 		enabled := parts[1] == "on"
-		if err := h.Store.SetModuleEnabled(ctx, i.GuildID, key, enabled); err != nil {
+		if err := guildsettings.SetModule(ctx, h.Store, feature.CurrentRegistry(ctx), i.GuildID, key, enabled); err != nil {
 			return true, respondModuleFailure(s, i)
-		}
-		if !enabled {
-			feature.NotifyGroupDisabled(ctx, i.GuildID, key)
 		}
 	}
 	switch customID {
@@ -339,22 +337,10 @@ func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guild
 // Sensitive options require a separate choice. Bulk enabling groups never
 // opts a guild into collecting message content or member activity.
 func moduleOptions(registries ...*feature.Registry) []guildmodule.Group {
-	groups := guildmodule.Groups()
-	groups = append(groups,
-		guildmodule.Group{Key: "member_logs", Name: "ประวัติสมาชิก", Emoji: "📋", Description: "บันทึกสมาชิก ต้องเปิด Logs และ Server Members Intent"},
-		guildmodule.Group{Key: "message_logs", Name: "ประวัติข้อความ", Emoji: "📋", Description: "บันทึกข้อความ ต้องเปิด Logs และ Message Content Intent"})
-	if len(registries) > 0 && registries[0] != nil {
-		for _, m := range registries[0].Catalog() {
-			if m.Group == "" || m.AlwaysEnabled {
-				continue
-			}
-			if _, ok := guildmodule.Lookup(m.Group); ok {
-				continue
-			}
-			groups = append(groups, guildmodule.Group{Key: m.Group, Name: m.Descriptor.Name, Description: m.Descriptor.Description, HelpHeading: m.Descriptor.Category, DefaultEnabled: m.Descriptor.DefaultEnabled})
-		}
+	if len(registries) > 0 {
+		return guildsettings.ModuleOptions(registries[0])
 	}
-	return groups
+	return guildsettings.ModuleOptions(nil)
 }
 func moduleOption(key string, registries ...*feature.Registry) (guildmodule.Group, bool) {
 	for _, g := range moduleOptions(registries...) {
