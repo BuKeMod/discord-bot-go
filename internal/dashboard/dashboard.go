@@ -357,15 +357,12 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, ctx context.Co
 	render(w, "overview", p)
 }
 func (s *Server) modules(w http.ResponseWriter, r *http.Request, ctx context.Context, session loginSession, guild string) {
-	states, err := s.store.GetGuildModules(ctx, guild)
+	groups, err := guildsettings.ToggleGroups(ctx, s.store, s.registry, guild)
 	if err != nil {
 		http.Error(w, "อ่านข้อมูลไม่ได้", 500)
 		return
 	}
-	p := page{CSRF: session.csrf, Guild: guild}
-	for _, g := range guildsettings.ModuleOptions(s.registry) {
-		p.Modules = append(p.Modules, moduleView{Key: g.Key, Name: g.Name, Description: g.Description, Enabled: states[g.Key], Allowed: s.store.GroupAllowed(guild, g.Key)})
-	}
+	p := page{CSRF: session.csrf, Guild: guild, Modules: groups}
 	render(w, "modules", p)
 }
 func (s *Server) setModule(w http.ResponseWriter, r *http.Request, ctx context.Context, guild string) {
@@ -425,10 +422,6 @@ func (s *Server) setWelcome(w http.ResponseWriter, r *http.Request, ctx context.
 	http.Redirect(w, r, "/guild/"+guild+"/welcome", http.StatusSeeOther)
 }
 
-type moduleView struct {
-	Key, Name, Description string
-	Enabled, Allowed       bool
-}
 type healthView struct{ Name, State, Detail string }
 type page struct {
 	BotOwner                    bool
@@ -436,7 +429,7 @@ type page struct {
 	Reports                     []healthView
 	WelcomeAllowed              bool
 	Guilds                      []oauthGuild
-	Modules                     []moduleView
+	Modules                     []guildsettings.ToggleGroup
 	Welcome                     storage.Welcome
 	Channels                    []*discordgo.Channel
 }

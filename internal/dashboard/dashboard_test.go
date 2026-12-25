@@ -55,7 +55,7 @@ func testServer(t *testing.T) (*Server, *bool) {
 			return 404, `{}`
 		}
 	})}
-	reg, e := feature.New()
+	reg, e := feature.New(feature.Module{Name: "party", Group: "party"})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -82,6 +82,37 @@ func request(s *Server, method, path string, values url.Values, withSession bool
 	s.ServeHTTP(w, r)
 	return w
 }
+func TestModulesGroupMembersAndShowSuspendedOptIn(t *testing.T) {
+	s, _ := testServer(t)
+	reg, err := feature.New(feature.Module{Name: "party", Group: "party"}, feature.Module{Name: "Alpha", Group: "logs"}, feature.Module{Name: "Beta", Group: "logs"}, feature.Module{Name: "AlwaysOn", Group: "logs", AlwaysEnabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.registry = reg
+	path := "/guild/" + guildB + "/modules"
+	for _, change := range []url.Values{
+		{"csrf": {"csrf"}, "module": {"member_logs"}, "enabled": {"true"}},
+		{"csrf": {"csrf"}, "module": {"logs"}, "enabled": {"false"}, "confirm": {"yes"}},
+	} {
+		if w := request(s, "POST", path, change, true); w.Code != 303 {
+			t.Fatal(w.Code, w.Body)
+		}
+	}
+	w := request(s, "GET", path, nil, true)
+	body := w.Body.String()
+	for _, want := range []string{"Alpha", "Beta", "Suspended", "Disabled", "<h2>นัดเล่นเกม</h2>", `name="module" value="member_logs"`, `name="module" value="message_logs"`, `name="module" value="logs"`} {
+		if strings.Count(body, want) != 1 {
+			t.Errorf("missing or repeated %q", want)
+		}
+	}
+	if !strings.Contains(body, "จำกัดโดยเจ้าของบอท") {
+		t.Error("no restriction notice")
+	}
+	if w.Code != 200 || strings.Contains(body, "AlwaysOn") || strings.Contains(body, `name="module" value="party"`) {
+		t.Fatalf("unexpected module controls: %d", w.Code)
+	}
+}
+
 func TestAuthorizationCSRFAndRestrictions(t *testing.T) {
 	s, admin := testServer(t)
 	path := "/guild/" + guildA + "/modules"

@@ -8,6 +8,7 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 	"personal-discord-bot/internal/config"
+	"personal-discord-bot/internal/guildmodule"
 	"personal-discord-bot/internal/storage"
 )
 
@@ -88,11 +89,26 @@ func CurrentRegistry(ctx context.Context) *Registry {
 	return r
 }
 
+func validKey(key string) bool {
+	switch key {
+	case "", "member_logs", "message_logs", "ticket_transcripts", "ticket_no_archive":
+		return false
+	}
+	return len(key) <= 80 && !strings.ContainsAny(key, ": \t\r\n")
+}
+
 func New(modules ...Module) (*Registry, error) {
 	modules = append([]Module(nil), modules...)
 	r := &Registry{commands: map[string]Command{}, commandOwners: map[string]Module{}}
 	names := map[string]bool{}
 	ids := map[string]bool{}
+	groups := map[string]bool{}
+	for _, g := range guildmodule.Groups() {
+		if !validKey(g.Key) || groups[g.Key] {
+			return nil, fmt.Errorf("invalid or duplicate toggle group %q", g.Key)
+		}
+		groups[g.Key] = true
+	}
 	for idx := range modules {
 		m := &modules[idx]
 		hasExplicitID := m.Descriptor.ID != ""
@@ -103,7 +119,7 @@ func New(modules ...Module) (*Registry, error) {
 		if m.Descriptor.ID == "" {
 			m.Descriptor.ID = m.Name
 		}
-		if len(m.Descriptor.ID) > 80 || strings.Contains(m.Descriptor.ID, ":") {
+		if !validKey(m.Descriptor.ID) {
 			return nil, fmt.Errorf("invalid feature ID %q", m.Descriptor.ID)
 		}
 		if ids[m.Descriptor.ID] {
@@ -113,15 +129,20 @@ func New(modules ...Module) (*Registry, error) {
 		if m.Descriptor.Name == "" {
 			m.Descriptor.Name = m.Name
 		}
-		if m.Group == "" && hasExplicitID && !m.Descriptor.AlwaysEnabled {
-			switch m.Descriptor.ID {
-			case "member_logs", "message_logs", "ticket_transcripts", "ticket_no_archive":
-				return nil, fmt.Errorf("feature ID %q is reserved", m.Descriptor.ID)
-			}
-			m.Group = m.Descriptor.ID
-		}
 		if m.Descriptor.AlwaysEnabled {
 			m.AlwaysEnabled = true
+		}
+		if m.Group == "" && hasExplicitID && !m.AlwaysEnabled {
+			m.Group = m.Descriptor.ID
+		}
+		if m.Group != "" && !m.AlwaysEnabled {
+			if !validKey(m.Group) {
+				return nil, fmt.Errorf("invalid toggle group %q", m.Group)
+			}
+			if _, shared := guildmodule.Lookup(m.Group); !shared && groups[m.Group] {
+				return nil, fmt.Errorf("shared toggle group %q needs central metadata", m.Group)
+			}
+			groups[m.Group] = true
 		}
 		// Any registered feature group may be toggled dynamically.
 		if m.ComponentPrefix != "" {

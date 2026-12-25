@@ -80,9 +80,18 @@
 {{range .Modules}}
 <article>
   <h2>{{.Name}}</h2>
+  {{with .HelpHeading}}<small>หมวด {{.}}</small>{{end}}
+  {{if .Members}}
+  <details open><summary>ฟีเจอร์ในกลุ่ม</summary>
+    <ul>{{range .Members}}<li>{{.Name}}{{with .Description}} — {{.}}{{end}}</li>{{end}}</ul>
+  </details>
+  {{end}}
+  {{range .Switches}}
+  {{if .State}}<h3>{{.Name}}</h3>{{end}}
   <p>{{.Description}}</p>
   {{if .Allowed}}
-  <p>สถานะ: {{if .Enabled}}เปิด{{else}}ปิด{{end}}</p>
+  <p>ตั้งค่าไว้: {{if .Enabled}}เปิด{{else}}ปิด{{end}}{{if .State}} · สถานะ: {{.State}}{{end}}
+    {{if eq .State "Suspended"}} — พักไว้จนกว่าจะเปิดกลุ่มหลัก{{end}}</p>
   <form method="post">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <input type="hidden" name="module" value="{{.Key}}">
@@ -92,6 +101,7 @@
   </form>
   {{else}}
   <p>จำกัดโดยเจ้าของบอท</p>
+  {{end}}
   {{end}}
 </article>
 {{end}}

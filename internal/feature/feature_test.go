@@ -66,6 +66,22 @@ func TestCatalogLookupFeature(t *testing.T) {
 	}
 }
 
+func TestRegistryRejectsAmbiguousOrUnsafeToggleGroups(t *testing.T) {
+	a := Module{Name: "a", Group: "plugin", Descriptor: Descriptor{ID: "one", Name: "One", DefaultEnabled: true}}
+	b := Module{Name: "b", Group: "plugin", Descriptor: Descriptor{ID: "two", Name: "Two"}}
+	for _, modules := range [][]Module{{a, b}, {b, a}} {
+		if _, err := New(modules...); err == nil {
+			t.Error("accepted a shared key without central group metadata")
+		}
+	}
+	for _, key := range []string{" ", "bad:key", strings.Repeat("x", 81), "message_logs", "member_logs", "ticket_no_archive", "ticket_transcripts"} {
+		a.Group = key
+		if _, err := New(a); err == nil {
+			t.Errorf("accepted unsafe or reserved group %q", key)
+		}
+	}
+}
+
 func TestFeatureIDsMustBeUnique(t *testing.T) {
 	_, err := New(Module{Name: "first", Descriptor: Descriptor{ID: "shared"}}, Module{Name: "second", Descriptor: Descriptor{ID: "shared"}})
 	if err == nil {

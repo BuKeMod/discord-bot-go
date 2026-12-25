@@ -209,7 +209,7 @@ func respondModuleFailure(s *discordgo.Session, i *discordgo.InteractionCreate) 
 }
 
 func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guildName string, filter panelFilter) (*discordgo.MessageEmbed, []discordgo.MessageComponent, error) {
-	modules, err := store.GetGuildModules(ctx, guildID)
+	options, err := guildsettings.ToggleGroups(ctx, store, filter.Registry, guildID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -218,63 +218,81 @@ func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guild
 	var selectOptions []discordgo.SelectMenuOption
 
 	search, page, category := filter.Search, filter.Page, filter.Category
-	options := moduleOptions(filter.Registry)
 	if search != "" {
 		filtered := options[:0]
 		for _, o := range options {
-			if strings.Contains(strings.ToLower(o.Name+" "+o.Description+" "+o.Key), strings.ToLower(search)) {
+			text := o.Name + " " + o.Description + " " + o.Key
+			for _, m := range o.Members {
+				text += " " + m.Name
+			}
+			for _, child := range o.OptIns {
+				text += " " + child.Name + " " + child.Key + " " + child.Description
+			}
+			if strings.Contains(strings.ToLower(text), strings.ToLower(search)) {
 				filtered = append(filtered, o)
 			}
 		}
 		options = filtered
 	}
 	if category != "" {
-		categories := map[string]string{}
-		if filter.Registry != nil {
-			for _, m := range filter.Registry.Catalog() {
-				if m.Group != "" && m.Descriptor.Category != "" {
-					categories[m.Group] = m.Descriptor.Category
-				}
-			}
-		}
 		filtered := options[:0]
 		for _, o := range options {
-			if strings.EqualFold(o.Key, category) || strings.EqualFold(o.Name, category) || strings.EqualFold(o.HelpHeading, category) || strings.EqualFold(categories[o.Key], category) {
+			match := strings.EqualFold(o.Key, category) || strings.EqualFold(o.Name, category) || strings.EqualFold(o.HelpHeading, category)
+			for _, m := range o.Members {
+				match = match || strings.EqualFold(m.Category, category)
+			}
+			if match {
 				filtered = append(filtered, o)
 			}
 		}
 		options = filtered
 	}
-	pages := max(1, (len(options)+24)/25)
+	// Keep the two logging opt-ins beside their parent in Discord's 25-option menu.
+	const pageSize = 23
+	pages := max(1, (len(options)+pageSize-1)/pageSize)
 	page = max(0, min(page, pages-1))
-	start := page * 25
-	end := min(start+25, len(options))
-	for _, item := range options[start:end] {
-		if !store.GroupAllowed(guildID, item.Key) {
-			statusLines = append(statusLines, "• 🔒 **"+item.Name+"** จำกัดโดยเจ้าของบอท")
-			continue
+	start := page * pageSize
+	end := min(start+pageSize, len(options))
+	// Reserve room in the 4096-character embed for instructions and both opt-ins.
+	lineLimit := 3600 / max(1, end-start)
+	for _, group := range options[start:end] {
+		var names []string
+		for _, m := range group.Members {
+			names = append(names, m.Name)
 		}
-		enabled := modules[item.Key]
-		statusEmoji := "ปิดอยู่"
-		if enabled {
-			statusEmoji = "เปิดอยู่"
+		for index, item := range group.Switches() {
+			status := "ปิดอยู่"
+			if item.Enabled {
+				status = "เปิดอยู่"
+			}
+			if !item.Allowed {
+				status = "🔒 จำกัดโดยเจ้าของบอท"
+			} else {
+				selectOptions = append(selectOptions, discordgo.SelectMenuOption{
+					Label: shorten(fmt.Sprintf("%s %s [%s]", item.Emoji, item.Name, status), 100),
+					Value: item.Key, Description: shorten(item.Description, 100),
+				})
+			}
+			if index > 0 {
+				if item.Allowed {
+					status += " · " + item.State
+				}
+				if item.State == "Suspended" {
+					status += " (พักไว้จนกว่าจะเปิดกลุ่มหลัก)"
+				}
+				statusLines = append(statusLines, "  ↳ "+item.Name+" — "+status)
+				continue
+			}
+			detail := item.Description
+			if item.HelpHeading != "" {
+				detail = item.HelpHeading + " · " + detail
+			}
+			if len(names) > 1 || (len(names) == 1 && names[0] != item.Name) {
+				detail = strings.Join(names, ", ") + "\n  " + detail
+			}
+			line := fmt.Sprintf("• %s **%s**: %s\n  %s", item.Emoji, shorten(item.Name, 80), status, detail)
+			statusLines = append(statusLines, shorten(line, lineLimit))
 		}
-		statusLines = append(statusLines, fmt.Sprintf("• %s **%s**: %s", item.Emoji, item.Name, statusEmoji))
-
-	}
-	for _, item := range options[start:end] {
-		if !store.GroupAllowed(guildID, item.Key) {
-			continue
-		}
-		actionLabel := "[ปิดอยู่]"
-		if modules[item.Key] {
-			actionLabel = "[เปิดอยู่]"
-		}
-		selectOptions = append(selectOptions, discordgo.SelectMenuOption{
-			Label:       fmt.Sprintf("%s %s %s", item.Emoji, item.Name, actionLabel),
-			Value:       item.Key,
-			Description: item.Description,
-		})
 	}
 
 	embed := &discordgo.MessageEmbed{
@@ -332,6 +350,14 @@ func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guild
 	}
 	embed.Footer.Text += fmt.Sprintf(" · หน้า %d/%d", page+1, pages)
 	return embed, components, nil
+}
+
+func shorten(s string, limit int) string {
+	r := []rune(s)
+	if len(r) <= limit {
+		return s
+	}
+	return string(r[:limit-1]) + "…"
 }
 
 // Sensitive options require a separate choice. Bulk enabling groups never

@@ -6,9 +6,124 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/bwmarrin/discordgo"
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/storage"
 )
+
+func TestToggleGroupsUseStableMetadataAndStoreDefaults(t *testing.T) {
+	a := feature.Module{Name: "a", Group: "party", Descriptor: feature.Descriptor{Name: "Alpha", Category: "Other"}}
+	b := feature.Module{Name: "b", Group: "party", Descriptor: feature.Descriptor{Name: "Bravo", Category: "Games"}}
+	always := feature.Module{Name: "admin", Group: "party", AlwaysEnabled: true}
+	solo := feature.Module{Name: "solo", Descriptor: feature.Descriptor{ID: "new", Name: "Solo", Description: "Standalone", Category: "Tools", DefaultEnabled: true}}
+	for n, mods := range [][]feature.Module{{a, b, always, solo}, {solo, always, b, a}} {
+		reg, err := feature.New(mods...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store, err := storage.Open(filepath.Join(t.TempDir(), "db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { store.Close() })
+		store.RegisterModules(map[string]bool{"new": n == 0})
+		groups, err := ToggleGroups(t.Context(), store, reg, "g")
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := map[string]int{}
+		for _, g := range groups {
+			seen[g.Key]++
+			switch g.Key {
+			case "party":
+				if g.Name != "นัดเล่นเกม" || g.Description != "สร้างนัดเล่นเกมพร้อมปุ่มเข้าร่วม" || g.HelpHeading != "🎮 นัดเล่นเกม" || len(g.Members) != 2 || g.Members[0].Name != "Alpha" || g.Members[1].Name != "Bravo" {
+					t.Fatalf("shared group: %+v", g)
+				}
+			case "new":
+				if g.Name != "Solo" || g.Description != "Standalone" || g.HelpHeading != "Tools" || g.Enabled != (n == 0) {
+					t.Fatalf("standalone: %+v", g)
+				}
+			}
+		}
+		if seen["party"] != 1 || seen["new"] != 1 || seen["member_logs"] != 0 || seen["message_logs"] != 0 {
+			t.Fatal(seen)
+		}
+	}
+}
+
+func TestRegisteredCatalogOmitsEmptyGroupsAndUsesSoloDescriptor(t *testing.T) {
+	store, err := storage.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	reg, err := feature.New(
+		feature.Module{Name: "admin", Group: "moderation", AlwaysEnabled: true},
+		feature.Module{Name: "welcome", Group: "welcome", Descriptor: feature.Descriptor{ID: "welcome", Name: "Greetings", Description: "Say hello", Category: "Community"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups, err := ToggleGroups(t.Context(), store, reg, "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups) != 1 || groups[0].Name != "Greetings" || groups[0].Description != "Say hello" || groups[0].HelpHeading != "Community" || !groups[0].Enabled {
+		t.Fatalf("expected one enabled standalone welcome group, got %d groups", len(groups))
+	}
+	if err := SetModule(t.Context(), store, reg, "g", "moderation", false); !errors.Is(err, ErrModuleNotAllowed) {
+		t.Fatal("allowed toggling an always-enabled feature")
+	}
+}
+
+func TestLogOptInsResumeOnlyWithConsentIntentAndDestination(t *testing.T) {
+	ctx := t.Context()
+	store, err := storage.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	reg, err := feature.New(feature.Module{Name: "Logs_member", Group: "logs", Intents: discordgo.IntentsGuildMembers}, feature.Module{Name: "Logs_message", Group: "logs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := func(key string, on bool) {
+		t.Helper()
+		if err := SetModule(ctx, store, reg, "g", key, on); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(memberState, messageState string) {
+		t.Helper()
+		groups, err := ToggleGroups(ctx, store, reg, "g")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range groups {
+			if g.Key != "logs" {
+				continue
+			}
+			if len(g.OptIns) != 2 || !g.OptIns[0].Enabled || g.OptIns[0].State != memberState || g.OptIns[1].State != messageState {
+				t.Fatalf("opt-ins: %+v", g.OptIns)
+			}
+			return
+		}
+		t.Fatal("missing logs")
+	}
+	set("member_logs", true)
+	set("logs", false)
+	check("Suspended", "Disabled")
+	set("logs", true)
+	check("Needs Setup", "Disabled")
+	if err := store.SetGeneralLogChannel(ctx, "g", "ch"); err != nil {
+		t.Fatal(err)
+	}
+	check("Enabled", "Disabled")
+	set("message_logs", true)
+	set("logs", false)
+	set("logs", true)
+	check("Enabled", "Missing Intent")
+}
 
 func TestSetModuleHonorsOwnerRulesAndNotifiesAfterDisable(t *testing.T) {
 	store, err := storage.Open(filepath.Join(t.TempDir(), "test.db"))
