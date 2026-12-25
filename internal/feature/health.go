@@ -74,12 +74,26 @@ func (r *Registry) checkHealth(ctx context.Context, s *discordgo.Session, guild 
 // A provider ignoring cancellation retains its slot until it actually exits.
 func (r *Registry) CheckPage(ctx context.Context, s *discordgo.Session, guild string, modules []Module, refresh bool) map[string]HealthReport {
 	reports := make(map[string]HealthReport)
-	if len(modules) == 0 {
+	if len(modules) == 0 || ctx.Err() != nil {
 		return reports
 	}
 	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	r.health.mu.Lock()
+	if !refresh {
+		now := time.Now()
+		misses := make([]Module, 0, len(modules))
+		for _, m := range modules {
+			id := m.Descriptor.ID
+			entry := r.health.entries[healthKey{guild, id}]
+			if entry != nil && now.Before(entry.expires) {
+				reports[id] = entry.report
+			} else {
+				misses = append(misses, m)
+			}
+		}
+		modules = misses
+	}
 	if r.health.slots == nil {
 		r.health.slots = make(chan struct{}, 4)
 	}

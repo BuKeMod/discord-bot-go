@@ -11,73 +11,91 @@ import (
 // Only explicit, mutually exclusive flags select a close mode. The legacy
 // archive_policy column alone is also populated for untouched servers.
 func (h *handler) closeReadiness(ctx context.Context, s *discordgo.Session, g string, c storage.TicketConfig, source string) (bool, string) {
+	remove, report := h.closeReport(ctx, s, g, c, source)
+	return remove, report.Detail
+}
+
+func (h *handler) closeReport(ctx context.Context, s *discordgo.Session, g string, c storage.TicketConfig, source string) (bool, feature.HealthReport) {
 	m, err := h.Store.GetGuildModules(ctx, g)
 	if err != nil {
-		return false, "อ่านการตั้งค่าไม่ได้ กรุณาตรวจอีกครั้ง"
+		return false, feature.HealthReport{State: "Unknown", Detail: "อ่านการตั้งค่าไม่ได้ กรุณาตรวจอีกครั้ง"}
 	}
 	if !m["tickets"] {
-		return false, "เปิดระบบรับเรื่องก่อน"
+		return false, feature.HealthReport{State: "warning", Detail: "เปิดระบบรับเรื่องก่อน"}
 	}
 	if m["ticket_no_archive"] == m["ticket_transcripts"] {
-		return false, "เลือกวิธีปิดคำขอในเมนูทีมและวิธีปิด"
+		return false, feature.HealthReport{State: "warning", Detail: "เลือกวิธีปิดคำขอในเมนูทีมและวิธีปิด"}
 	}
 	if m["ticket_no_archive"] {
-		return true, ""
+		return true, feature.HealthReport{}
 	}
 	if !h.Config.HasMessageContent() {
-		return false, missingContentIntent
+		return false, feature.HealthReport{State: "Missing Permissions", Detail: missingContentIntent}
 	}
 	target := c.TranscriptChannelID
 	if target == "" {
 		if c.ArchivePolicy == "dm" || c.ArchivePolicy == "legacy_dm" {
-			return false, ""
+			return false, feature.HealthReport{}
 		}
-		return false, "เลือกห้องส่วนตัวสำหรับเก็บบทสนทนา"
+		return false, feature.HealthReport{State: "warning", Detail: "เลือกห้องส่วนตัวสำหรับเก็บบทสนทนา"}
 	}
 	if s == nil {
-		return false, "ยังตรวจสิทธิ์ห้องเก็บประวัติไม่ได้"
+		return false, feature.HealthReport{State: "Unknown", Detail: "ยังตรวจสิทธิ์ห้องเก็บประวัติไม่ได้"}
 	}
 	if source != "" {
 		ticket, e := h.Store.GetTicket(ctx, source)
 		if e != nil || ticket == nil || ticket.Guild != g || !h.archiveChannelAllowed(ctx, s, ticket, target) {
-			return false, "ตรวจห้องเก็บประวัติและสิทธิ์ของผู้ที่อ่านบทสนทนาได้"
+			return false, feature.HealthReport{State: "warning", Detail: "ตรวจห้องเก็บประวัติและสิทธิ์ของผู้ที่อ่านบทสนทนาได้"}
 		}
 	}
-	return false, h.archiveIssue(ctx, s, g, c)
+	return false, h.archiveReport(ctx, s, g, c)
 }
 
 func (h *handler) archiveIssue(ctx context.Context, s *discordgo.Session, g string, c storage.TicketConfig) string {
+	return h.archiveReport(ctx, s, g, c).Detail
+}
+
+func (h *handler) archiveReport(ctx context.Context, s *discordgo.Session, g string, c storage.TicketConfig) feature.HealthReport {
 	id := c.TranscriptChannelID
 	other, err := h.Store.GetTicket(ctx, id)
-	if err != nil || other != nil || id == c.PanelChannelID {
-		return "แยกห้องเก็บประวัติออกจากห้องรับเรื่องและห้องสนทนา"
+	if err != nil {
+		return feature.HealthReport{State: "Unknown", Detail: "ตรวจห้องเก็บประวัติไม่ได้ ลองโหลดใหม่"}
+	}
+	if other != nil || id == c.PanelChannelID {
+		return feature.HealthReport{State: "warning", Detail: "แยกห้องเก็บประวัติออกจากห้องรับเรื่องและห้องสนทนา"}
 	}
 	ch, err := s.Channel(id, discordgo.WithContext(ctx))
-	if err != nil || !ticketTextChannel(ch, id, g) || ch.NSFW {
-		return "เลือกห้องเก็บประวัติที่เข้าถึงได้ในเซิร์ฟเวอร์นี้"
+	if err != nil {
+		return feature.HealthReport{State: "Unknown", Detail: "ตรวจห้องเก็บประวัติไม่ได้ ลองโหลดใหม่"}
+	}
+	if !ticketTextChannel(ch, id, g) || ch.NSFW {
+		return feature.HealthReport{State: "warning", Detail: "เลือกห้องเก็บประวัติที่เข้าถึงได้ในเซิร์ฟเวอร์นี้"}
 	}
 	private := false
 	const view = discordgo.PermissionViewChannel
 	for _, ow := range ch.PermissionOverwrites {
 		if ow == nil {
-			return "ตรวจสิทธิ์ห้องเก็บประวัติไม่ได้"
+			return feature.HealthReport{State: "Unknown", Detail: "ตรวจสิทธิ์ห้องเก็บประวัติไม่ได้"}
 		}
 		if ow.Type == discordgo.PermissionOverwriteTypeRole && ow.ID == g {
 			private = ow.Deny&view != 0 && ow.Allow&view == 0
 			continue
 		}
 		if ow.Allow&view != 0 && !(ow.Type == discordgo.PermissionOverwriteTypeMember && ow.ID == h.BotID) && !(ow.Type == discordgo.PermissionOverwriteTypeRole && ow.ID == c.SupportRoleID) {
-			return "ห้องเก็บประวัติมีคนอื่นเข้าถึงได้ กรุณาจำกัดสิทธิ์ก่อน"
+			return feature.HealthReport{State: "Missing Permissions", Detail: "ห้องเก็บประวัติมีคนอื่นเข้าถึงได้ กรุณาจำกัดสิทธิ์ก่อน"}
 		}
 	}
 	if !private {
-		return "ปิดสิทธิ์ดูห้องเก็บประวัติของ @everyone"
+		return feature.HealthReport{State: "Missing Permissions", Detail: "ปิดสิทธิ์ดูห้องเก็บประวัติของ @everyone"}
 	}
 	ok, e := u.BotHasChannelPermissions(ctx, s, g, h.BotID, ch, view|discordgo.PermissionSendMessages|discordgo.PermissionAttachFiles)
-	if e != nil || !ok {
-		return "ให้บอตดูห้อง ส่งข้อความ และแนบไฟล์ใน " + u.ChannelLabel(id)
+	if e != nil {
+		return feature.HealthReport{State: "Unknown", Detail: "ตรวจสิทธิ์ห้องเก็บประวัติไม่ได้ ลองโหลดใหม่"}
 	}
-	return ""
+	if !ok {
+		return feature.HealthReport{State: "Missing Permissions", Detail: "ให้บอตดูห้อง ส่งข้อความ และแนบไฟล์ใน " + u.ChannelLabel(id)}
+	}
+	return feature.HealthReport{}
 }
 
 func (h *handler) checkClose(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) (bool, string) {
@@ -124,11 +142,8 @@ func (h *handler) Check(ctx context.Context, s *discordgo.Session, g string) fea
 	if err != nil {
 		return feature.HealthReport{State: "error", Detail: "อ่านการตั้งค่ารับเรื่องไม่ได้"}
 	}
-	if _, reason := h.closeReadiness(ctx, s, g, c, ""); reason != "" {
-		if reason == missingContentIntent {
-			return feature.HealthReport{State: "Missing Permissions", Detail: reason}
-		}
-		return feature.HealthReport{State: "warning", Detail: reason}
+	if _, report := h.closeReport(ctx, s, g, c, ""); report.Detail != "" {
+		return report
 	}
 	if c.PanelChannelID == "" {
 		return feature.HealthReport{State: "warning", Detail: "เลือกห้องที่สมาชิกจะกดขอความช่วยเหลือ"}

@@ -4,9 +4,51 @@ import (
 	"github.com/bwmarrin/discordgo"
 	"io"
 	"net/http"
+	"personal-discord-bot/internal/storage"
 	"strings"
 	"testing"
 )
+
+func TestArchiveReadinessDistinguishesUnknownSetupAndPermissions(t *testing.T) {
+	h, s, _ := ticketFixture(t, &ticketDiscord{})
+	ctx := t.Context()
+	if err := h.Store.SetTicketPolicy(ctx, "g", true); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ mode, want string }{
+		{"missing", "warning"}, {"offline", "Unknown"}, {"channel error", "Unknown"}, {"roles error", "Unknown"}, {"missing attach", "Missing Permissions"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			id := "archive"
+			if tc.mode == "missing" {
+				id = ""
+			}
+			if err := h.Store.SaveTicketConfig(ctx, "g", storage.TicketConfig{ArchivePolicy: "channel", TranscriptChannelID: id}); err != nil {
+				t.Fatal(err)
+			}
+			session := s
+			if tc.mode == "offline" {
+				session = nil
+			}
+			s.Client = &http.Client{Transport: ticketRT(func(r *http.Request) (int, string) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/channels/archive") && tc.mode != "channel error":
+					return 200, `{"id":"archive","guild_id":"g","type":0,"permission_overwrites":[{"id":"g","type":0,"deny":"1024"},{"id":"bot","type":1,"allow":"3072"}]}`
+				case strings.HasSuffix(r.URL.Path, "/members/bot"):
+					return 200, `{"roles":[]}`
+				case strings.HasSuffix(r.URL.Path, "/roles") && tc.mode != "roles error":
+					return 200, `[{"id":"g","permissions":"0"}]`
+				default:
+					return 403, "{}"
+				}
+			})}
+			report := h.Check(ctx, session, "g")
+			if report.State != tc.want || report.Detail == "" {
+				t.Fatalf("got %+v want %s", report, tc.want)
+			}
+		})
+	}
+}
 
 func TestMissingPolicyBlocksConfirmationAndNewRequests(t *testing.T) {
 	h, s, _ := ticketFixture(t, &ticketDiscord{})

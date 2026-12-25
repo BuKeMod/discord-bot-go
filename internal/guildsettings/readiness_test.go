@@ -85,6 +85,33 @@ func TestReadinessExpiresRefreshesAndIsolatesGuilds(t *testing.T) {
 		check("b", false, 4)
 	})
 }
+func TestCachedPageDoesNotWaitForBusyProviders(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		defer close(release)
+		var mods []feature.Module
+		for i := range 4 {
+			mods = append(mods, feature.Module{Name: fmt.Sprint("item", i), Group: "fun", Health: checker(func(_ context.Context, guild string) feature.HealthReport {
+				if guild == "slow" {
+					<-release
+				}
+				return feature.HealthReport{State: "ok"}
+			})})
+		}
+		r, err := feature.New(mods...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page := r.Catalog()
+		r.CheckPage(t.Context(), nil, "cached", page, false)
+		go r.CheckPage(t.Context(), nil, "slow", page, false)
+		synctest.Wait()
+		if got := r.CheckPage(t.Context(), nil, "cached", page, false); len(got) != 4 {
+			t.Fatalf("cached results lost while other guild is busy: %v", got)
+		}
+	})
+}
+
 func TestPageReadinessBoundsSlowChecksAndHonorsCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32

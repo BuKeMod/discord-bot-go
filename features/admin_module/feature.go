@@ -51,6 +51,7 @@ func New(d feature.Dependencies) feature.Module {
 							{Name: "เปิดอยู่", Value: "enabled"}, {Name: "ปิดอยู่", Value: "disabled"}, {Name: "จำกัดโดยเจ้าของบอท (Restricted)", Value: "restricted"},
 						}},
 						{Type: discordgo.ApplicationCommandOptionInteger, Name: "page", Description: "หน้า"},
+						{Type: discordgo.ApplicationCommandOptionBoolean, Name: "refresh", Description: "ตรวจความพร้อมใหม่สำหรับหน้านี้"},
 					},
 				},
 				Execute: h.executeModule,
@@ -83,6 +84,8 @@ func (h *handler) executeModule(ctx context.Context, s *discordgo.Session, i *di
 			filter.Category, _ = o.Value.(string)
 		case "status":
 			filter.Status, _ = o.Value.(string)
+		case "refresh":
+			filter.Refresh, _ = o.Value.(bool)
 		case "page":
 			if v, ok := o.Value.(float64); ok && v >= 1 {
 				filter.Page = int(v) - 1
@@ -387,7 +390,7 @@ func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guild
 			pagination.Components = append(pagination.Components, pageButton(page+1, "ถัดไป"))
 		}
 	} else if pages > 1 {
-		embed.Footer.Text += " · ใช้ /module พร้อมตัวกรองเดิมและระบุ page"
+		embed.Footer.Text += " · ใช้ /module พร้อมตัวกรองเดิมและระบุ page หรือ refresh"
 	}
 	if len(pagination.Components) > 0 {
 		components = append(components, pagination)

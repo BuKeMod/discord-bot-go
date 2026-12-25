@@ -109,6 +109,14 @@ func TestDiscordAndDashboardShareReadinessAndRefreshCurrentPage(t *testing.T) {
 	if !strings.Contains(body, "Missing Permissions 0/1") || !strings.Contains(body, "grant Send Messages") || probe.calls.Load() != 2 || other.calls.Load() != 0 {
 		t.Fatal(body, probe.calls.Load(), other.calls.Load())
 	}
+	i.Type = discordgo.InteractionApplicationCommand
+	i.Data = discordgo.ApplicationCommandInteractionData{Name: "module", Options: []*discordgo.ApplicationCommandInteractionDataOption{
+		{Name: "search", Value: "target " + strings.Repeat("x", 110)},
+		{Name: "refresh", Value: true},
+	}}
+	if _, err := reg.Execute(ctx, s.discord, i); err != nil || probe.calls.Load() != 3 || other.calls.Load() != 0 {
+		t.Fatalf("long filter refresh: %v calls %d", err, probe.calls.Load())
+	}
 }
 func TestOverviewAndDoctorReuseCurrentGuildReadiness(t *testing.T) {
 	s, _ := testServer(t)
