@@ -53,7 +53,7 @@ func (m *module) onMemberAdd(s *discordgo.Session, e *discordgo.GuildMemberAdd) 
 
 	guildID := e.GuildID
 	if guildID == "" {
-		guildID = m.Config.GuildID
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -110,7 +110,7 @@ func (m *module) onMemberRemove(s *discordgo.Session, e *discordgo.GuildMemberRe
 
 	guildID := e.GuildID
 	if guildID == "" {
-		guildID = m.Config.GuildID
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -179,7 +179,7 @@ func (m *module) onMemberUpdate(s *discordgo.Session, e *discordgo.GuildMemberUp
 
 	guildID := e.GuildID
 	if guildID == "" {
-		guildID = m.Config.GuildID
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

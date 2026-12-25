@@ -127,7 +127,7 @@ func (m *module) onVoiceStateUpdate(s *discordgo.Session, e *discordgo.VoiceStat
 	}
 	guildID := e.GuildID
 	if guildID == "" {
-		guildID = m.Config.GuildID
+		return
 	}
 	now := time.Now()
 	enabled, err := m.Store.ModuleEnabled(context.Background(), guildID, "voice")

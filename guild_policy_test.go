@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func TestOwnerLimitsAndLegacyMigration(t *testing.T) {
+func TestPublicGuildScopeKeepsPerGuildSettingsAndOwnerLimits(t *testing.T) {
 	const a = "123456789012345678"
 	const b = "223456789012345678"
 	dir := t.TempDir()
@@ -21,7 +21,12 @@ func TestOwnerLimitsAndLegacyMigration(t *testing.T) {
 		}
 		return config.LoadFile(env)
 	}
-	for _, bad := range []string{"DISCORD_GUILD_ID=", "DISCORD_GUILD_IDD=" + a, "MULTI_GUILD=false", "GLOBAL_COMMANDS=false", "BOT_ALLOWED_GUILDS=" + a + ",", "BOT_DENIED_MODULES=" + a + ":ticktes", "BOT_DENIED_MODULE=" + b + ":party", "DISCORD_GUILD_ID=" + a + "\nBOT_ALLOWED_GUILDS=" + b} {
+	for _, key := range []string{"DISCORD_GUILD_ID=", "MULTI_GUILD=", "BOT_ALLOWED_GUILDS="} {
+		if _, err := load(key); err == nil || !strings.Contains(err.Error(), "remove") || strings.Contains(err.Error(), "secret-value") {
+			t.Fatal("unsafe validation", key)
+		}
+	}
+	for _, bad := range []string{"GLOBAL_COMMANDS=false", "BOT_DENIED_MODULES=" + a + ":ticktes", "BOT_DENIED_MODULE=" + b + ":party"} {
 		if _, err := load(bad); err == nil || strings.Contains(err.Error(), "secret-value") {
 			t.Fatal("unsafe validation", bad)
 		}
@@ -39,23 +44,31 @@ func TestOwnerLimitsAndLegacyMigration(t *testing.T) {
 		configureGuilds(st, cfg)
 		return st
 	}
-	st := open("DISCORD_GUILD_ID=" + a + "\nMESSAGE_LOGS_ENABLED=true")
-	if st.GuildAllowed(b) || !st.IsModuleEnabled(ctx, a, "ticket_transcripts") || !st.IsModuleEnabled(ctx, a, "message_logs") {
-		t.Fatal("legacy settings lost")
+	st := open("MESSAGE_LOGS_ENABLED=true")
+	tickets, messageLogs := st.IsModuleEnabled(ctx, a, "ticket_transcripts"), st.IsModuleEnabled(ctx, a, "message_logs")
+	if !st.GuildAllowed(a) || !st.GuildAllowed(b) || tickets || messageLogs {
+		_ = st.Close()
+		t.Fatalf("legacy gateway flags opted a guild into logging: tickets=%v message_logs=%v", tickets, messageLogs)
 	}
-	if err := st.SetModuleEnabled(ctx, a, "message_logs", false); err != nil {
+	if err := st.SetModuleEnabled(ctx, a, "party", false); err != nil {
 		t.Fatal(err)
+	}
+	if err := st.SetModuleEnabled(ctx, b, "party", true); err != nil {
+		t.Fatal(err)
+	}
+	if st.IsModuleEnabled(ctx, a, "party") || !st.IsModuleEnabled(ctx, b, "party") {
+		t.Fatal("guild module settings were mixed")
 	}
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
 	for n := 0; n < 2; n++ {
-		st = open("BOT_ALLOWED_GUILDS=" + a + "," + b + "\nBOT_DENIED_MODULES=" + a + ":party," + a + ":roles," + b + ":logs\nMESSAGE_LOGS_ENABLED=true")
-		if st.GuildAllowed("foreign") || st.IsModuleEnabled(ctx, a, "message_logs") || st.IsModuleEnabled(ctx, b, "message_logs") {
+		st = open("BOT_DENIED_MODULES=" + a + ":party," + a + ":roles," + b + ":logs\nMESSAGE_LOGS_ENABLED=true")
+		if !st.GuildAllowed("foreign") || st.IsModuleEnabled(ctx, a, "party") || st.IsModuleEnabled(ctx, a, "message_logs") || st.IsModuleEnabled(ctx, b, "message_logs") {
 			t.Fatal("limits bypassed")
 		}
-		if st.IsModuleEnabled(ctx, b, "ticket_transcripts") {
-			t.Fatal("legacy ENV enabled transcripts in a newly invited guild")
+		if !st.IsModuleEnabled(ctx, b, "party") {
+			t.Fatal("owner restrictions or per-guild settings were not isolated")
 		}
 		if err := st.SetGuildModulesEnabled(ctx, a, true); err != nil {
 			t.Fatal(err)

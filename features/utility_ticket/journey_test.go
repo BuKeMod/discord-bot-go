@@ -26,7 +26,7 @@ func TestFirstRunToArchivedMemberRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	d := feature.Dependencies{BotID: "bot", Store: st, Config: config.Config{GuildID: "g", TicketTranscriptsEnabled: true}}
+	d := feature.Dependencies{BotID: "bot", Store: st, Config: config.Config{TicketTranscriptsEnabled: true}}
 	mod := New(d)
 	r, err := feature.New(setup.New(d), settings.New(d), mod)
 	if err != nil {

@@ -51,7 +51,7 @@ func (m *module) onBanAdd(s *discordgo.Session, e *discordgo.GuildBanAdd) {
 	}
 	guildID := e.GuildID
 	if guildID == "" {
-		guildID = m.Config.GuildID
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -91,7 +91,7 @@ func (m *module) onBanRemove(s *discordgo.Session, e *discordgo.GuildBanRemove) 
 	}
 	guildID := e.GuildID
 	if guildID == "" {
-		guildID = m.Config.GuildID
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -132,7 +132,7 @@ func (m *module) onMemberRemove(s *discordgo.Session, e *discordgo.GuildMemberRe
 	observed := time.Now()
 	guildID := e.GuildID
 	if guildID == "" {
-		guildID = m.Config.GuildID
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -166,7 +166,7 @@ func (m *module) onMemberUpdate(s *discordgo.Session, e *discordgo.GuildMemberUp
 	}
 	guildID := e.GuildID
 	if guildID == "" {
-		guildID = m.Config.GuildID
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -224,6 +224,11 @@ func ticketFixture(t *testing.T, d *ticketDiscord) (*handler, *discordgo.Session
 	if err := store.CreateTicket(t.Context(), "c", "g", "owner", 1, 1); err != nil {
 		t.Fatal(err)
 	}
+	for _, module := range []string{"tickets", "ticket_transcripts"} {
+		if err := store.SetModuleEnabled(t.Context(), "g", module, true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := store.SaveTicketConfig(t.Context(), "g", storage.TicketConfig{ArchivePolicy: "dm"}); err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +237,7 @@ func ticketFixture(t *testing.T, d *ticketDiscord) (*handler, *discordgo.Session
 		t.Fatal(err)
 	}
 	s.Client = &http.Client{Transport: d}
-	h := &handler{Dependencies: feature.Dependencies{Store: store, BotID: "bot", Config: config.Config{GuildID: "g", TicketTranscriptsEnabled: true}}, lifecycle: t.Context()}
+	h := &handler{Dependencies: feature.Dependencies{Store: store, BotID: "bot", Config: config.Config{TicketTranscriptsEnabled: true}}, lifecycle: t.Context()}
 	return h, s, path
 }
 

@@ -33,16 +33,13 @@ func New(d feature.Dependencies) feature.Module {
 				},
 				Execute: func(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) (string, error) {
 					targetGuild := i.GuildID
-					if targetGuild == "" {
-						targetGuild = d.Config.GuildID
-					}
 					registry := feature.CurrentRegistry(ctx)
 					if registry == nil {
 						return "", fmt.Errorf("help requires command registry")
 					}
 					defs := registry.Definitions()
 					var enabled map[string]bool
-					if d.Store != nil {
+					if d.Store != nil && targetGuild != "" {
 						var err error
 						enabled, err = d.Store.GetGuildModules(ctx, targetGuild)
 						if err != nil {

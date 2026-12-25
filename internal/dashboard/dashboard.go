@@ -264,7 +264,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 // authorized fetches current membership and roles on every guild request. A failed
 // Discord request denies access, including when the bot leaves the guild.
 func (s *Server) authorized(ctx context.Context, user, guild string) bool {
-	if !s.store.GuildAllowed(guild) || (!s.cfg.BotConfig.MultiGuild && guild != s.cfg.BotConfig.GuildID) {
+	if !s.store.GuildAllowed(guild) {
 		return false
 	}
 	g, err := s.discord.Guild(guild, discordgo.WithContext(ctx))

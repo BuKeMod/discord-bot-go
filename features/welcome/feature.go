@@ -25,11 +25,7 @@ func New(d feature.Dependencies) feature.Module {
 	}}}}
 	if d.Config.WelcomeEnabled || d.Config.MemberLogsEnabled {
 		m.Intents = discordgo.IntentsGuildMembers
-		welcomeGuild := d.Config.GuildID
-		if d.Config.MultiGuild {
-			welcomeGuild = ""
-		}
-		m.MemberAdd = Welcome(d.Store, welcomeGuild)
+		m.MemberAdd = Welcome(d.Store, "")
 	}
 	return m
 }

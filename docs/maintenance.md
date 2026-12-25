@@ -4,27 +4,22 @@
 
 ## ตั้งค่าและตรวจระบบ
 
-ตัวแปร environment มีผลเหนือ `.env` หากกำหนด Token หรือ Server ID ใน environment ให้แก้ค่าที่นั่น ใช้ `-check -env-file path/to/file` เพื่อตรวจไฟล์โดยไม่อ่าน environment โหมดหลายเซิร์ฟเวอร์ให้แก้ config โดยตรง และ `-doctor` จะข้ามการตรวจรายเซิร์ฟเวอร์
+ตัวแปร environment มีผลเหนือ `.env` ใช้ `-check -env-file path/to/file` เพื่อตรวจเฉพาะไฟล์ บอทใช้ `DISCORD_TOKEN` เดียวสำหรับทุกเซิร์ฟเวอร์ที่เชิญเข้ามา และลงทะเบียนคำสั่งแบบ global
+
+หากพบ `DISCORD_GUILD_ID`, `MULTI_GUILD` หรือ `BOT_ALLOWED_GUILDS` บอทจะหยุดก่อนเริ่มให้บริการ ตรวจว่าเซิร์ฟเวอร์ที่เชิญบอทตรงกับขอบเขตที่ต้องการ แล้วนำคีย์ทั้งสามออกจาก environment และ `.env` ที่ใช้ก่อนเปิดใหม่
 
 ### รายการ ENV
 
 | ตัวแปร | จำเป็นหรือค่าเริ่มต้น | ผล / การย้ายค่าจากรุ่นเดิม |
 | --- | --- | --- |
 | `DISCORD_TOKEN` | จำเป็น | Bot Token จาก Developer Portal เก็บเป็นความลับ |
-| `DISCORD_GUILD_ID` | จำเป็นในโหมดเซิร์ฟเวอร์เดียว | Server ID 17–20 หลัก ใช้จำกัดเซิร์ฟเวอร์และลงทะเบียนคำสั่งแบบ guild |
 | `DB_PATH` | `data/bot.db` | ฐานข้อมูล Ticket, Party, Voice และค่าตั้ง Discord ใช้ path เดิมตอนอัปเกรด systemd ใช้ `/var/lib/discord-bot/bot.db` |
-| `TICKET_TRANSCRIPTS_ENABLED` | `false` | ค่าเดิมสำหรับการบังคับเก็บประวัติ ต้องใช้ Message Content Intent |
-| `MESSAGE_LOGS_ENABLED` | `false` | ค่าเดิมสำหรับ log การแก้/ลบข้อความและเก็บประวัติ Ticket ต้องใช้ Message Content Intent |
-| `MEMBER_LOGS_ENABLED` | `false` | ค่าเดิมสำหรับ log สมาชิก ต้องใช้ Server Members Intent |
-| `WELCOME_ENABLED` | `false` | ค่าเดิมสำหรับข้อความต้อนรับ ต้องใช้ Server Members Intent และตั้งห้องใน `/setup` |
-| `ROLES_ENABLED` | รองรับไฟล์เก่า | สถานะกลุ่ม Roles ใน SQLite เป็นหลักและปิดโดยค่าเริ่มต้น ตั้งยศผ่าน `/roleconfig` |
-| `BOT_ALLOWED_GUILDS` | ทุกเซิร์ฟเวอร์ | จำกัดเซิร์ฟที่ใช้ได้ด้วย ID คั่นด้วยจุลภาค คำสั่ง global อาจยังปรากฏในเซิร์ฟที่ถูกจำกัด |
+| `TICKET_TRANSCRIPTS_ENABLED`, `MESSAGE_LOGS_ENABLED` | `false` | ใช้กับการตรวจ Message Content Intent แบบออฟไลน์ |
+| `MEMBER_LOGS_ENABLED`, `WELCOME_ENABLED` | `false` | ใช้กับการตรวจ Server Members Intent แบบออฟไลน์ |
 | `BOT_DENIED_MODULES` | ไม่มี | จำกัดฟีเจอร์รายเซิร์ฟ เช่น `123456789012345678:party,223456789012345678:ticket_no_archive` |
-| `MULTI_GUILD` | `true` เมื่อไม่มี Server ID | เปิดการทำงานหลายเซิร์ฟเวอร์โดยแยกข้อมูลแต่ละ guild ต้องลงทะเบียนคำสั่งแบบ global |
-| `GLOBAL_COMMANDS` | `false` โหมดเซิร์ฟเวอร์เดียว | ตั้ง `true` เพื่อลงทะเบียนแบบ global โหมดหลายเซิร์ฟใช้ `true` เมื่อไม่ระบุ |
 | `BOT_STATUS` | `/help` | ข้อความกิจกรรมบนโปรไฟล์บอท |
 
-ค่าตั้งเดิมของ Welcome, Member logs, Message logs และ Ticket transcripts ใช้เป็นค่าเริ่มต้นเมื่อแต่ละเซิร์ฟเวอร์เข้าใช้ครั้งแรก ค่าที่บันทึกใน SQLite มีผลก่อนเสมอ เปลี่ยนผ่าน `/setup` ได้ ไม่ต้องย้ายค่า ENV เหล่านี้เพื่อเปลี่ยนการตั้งค่ารายเซิร์ฟ
+เมื่อเปิดบอท ระบบตรวจ Gateway Intents จาก Discord ส่วนสถานะฟีเจอร์ใช้ค่าที่บันทึกใน SQLite แยกตามเซิร์ฟเวอร์ ผู้ดูแลเปลี่ยนค่าได้ผ่าน `/setup`
 
 ตรวจ config ก่อนอัปเดตด้วยคำสั่งต่อไปนี้
 
@@ -34,7 +29,7 @@ discord-bot -check -env-file /path/to/config
 
 - `-check` ตรวจรูปแบบ config ตัวแปรที่ขาดหรืออาจสะกดผิด ขอบเขตคำสั่งและ intents แบบออฟไลน์
 - `-doctor` ตรวจตำแหน่ง SQLite และอ่านฐานเดิมเพื่อตรวจความสมบูรณ์ หากยังไม่มีฐานระบบจะแจ้งเตือน ให้ตรวจ `DB_PATH` ก่อนเปิดบอทที่เคยใช้งานแล้ว
-- `-doctor` ตรวจ Token และการเข้าถึงเซิร์ฟในโหมดเซิร์ฟเดียว จากนั้นเชื่อม Gateway ชั่วคราวเพื่อรอการตอบกลับ heartbeat โดยไม่ลงทะเบียนคำสั่งหรือเปิดฟีเจอร์ ควรใช้เมื่อบอทหยุดอยู่
+- `-doctor` ตรวจ Token และเชื่อม Gateway ชั่วคราวเพื่อรอการตอบกลับ heartbeat โดยไม่ลงทะเบียนคำสั่งหรือเปิดฟีเจอร์ ควรใช้เมื่อบอทหยุดอยู่
 
 บน Ubuntu service ใช้ `-health` ตรวจ Gateway และการอ่าน SQLite ในโปรเซสที่กำลังทำงาน endpoint คือ `127.0.0.1:8765/ready` เท่านั้น ถ้าเปิดบอทด้วยมือให้เพิ่ม `-serve-health -sync-commands` ตอนเริ่ม แล้วตรวจใน terminal อีกหน้าต่าง ตัวตรวจไม่ครอบคลุมสิทธิ์ของบอทในทุกห้อง
 

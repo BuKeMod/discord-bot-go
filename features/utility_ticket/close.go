@@ -24,7 +24,7 @@ func (h *handler) start(ctx context.Context, s *discordgo.Session) error {
 		return errors.New("ticket requires SQLite")
 	}
 	rows, err := h.Store.SQL().QueryContext(ctx, `SELECT t.guild,t.channel_id,a.closer,a.reason FROM tickets t
- JOIN ticket_archives a ON t.channel_id=a.channel_id WHERE t.status='open' AND a.archived=1 AND (? OR t.guild=?)`, h.Config.MultiGuild, h.Config.GuildID)
+	 JOIN ticket_archives a ON t.channel_id=a.channel_id WHERE t.status='open' AND a.archived=1`)
 	if err != nil {
 		return err
 	}
@@ -59,7 +59,7 @@ func (h *handler) start(ctx context.Context, s *discordgo.Session) error {
 }
 
 func (h *handler) reconcileDeletedTickets(ctx context.Context, s *discordgo.Session) error {
-	rows, err := h.Store.SQL().QueryContext(ctx, `SELECT guild,channel_id FROM ticket_delete_intents WHERE (? OR guild=?)`, h.Config.MultiGuild, h.Config.GuildID)
+	rows, err := h.Store.SQL().QueryContext(ctx, `SELECT guild,channel_id FROM ticket_delete_intents`)
 	if err != nil {
 		return err
 	}

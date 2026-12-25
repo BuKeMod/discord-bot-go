@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/bwmarrin/discordgo"
-	"personal-discord-bot/internal/config"
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/storage"
 )
@@ -59,7 +58,7 @@ func testServer(t *testing.T) (*Server, *bool) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	s, e := New(Config{ClientID: "id", ClientSecret: "secret", Port: 8080, BotConfig: config.Config{MultiGuild: true}}, d, store, reg)
+	s, e := New(Config{ClientID: "id", ClientSecret: "secret", Port: 8080}, d, store, reg)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -205,6 +204,27 @@ func TestAuthorizationCSRFAndRestrictions(t *testing.T) {
 	s.ServeHTTP(w, r)
 	if w.Code != 403 {
 		t.Fatalf("host %d", w.Code)
+	}
+}
+
+func TestUnauthorizedGuildCannotReadOrWriteGuildSettings(t *testing.T) {
+	s, admin := testServer(t)
+	*admin = false
+	path := "/guild/" + guildB + "/modules"
+	if w := request(s, http.MethodGet, path, nil, true); w.Code != http.StatusForbidden {
+		t.Fatalf("cross-guild read was not denied: %d", w.Code)
+	}
+	enabledBefore, err := s.store.ModuleEnabled(context.Background(), guildB, "utility")
+	if err != nil || !enabledBefore {
+		t.Fatalf("bad isolation fixture: %v %v", enabledBefore, err)
+	}
+	values := url.Values{"csrf": {"csrf"}, "module": {"utility"}, "enabled": {"false"}}
+	if w := request(s, http.MethodPost, path, values, true); w.Code != http.StatusForbidden {
+		t.Fatalf("cross-guild write was not denied: %d", w.Code)
+	}
+	enabledAfter, err := s.store.ModuleEnabled(context.Background(), guildB, "utility")
+	if err != nil || !enabledAfter {
+		t.Fatalf("denied write changed guild state: %v %v", enabledAfter, err)
 	}
 }
 func TestOAuthStateAndLogout(t *testing.T) {

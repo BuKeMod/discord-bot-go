@@ -22,11 +22,7 @@ type service struct {
 }
 
 func New(d feature.Dependencies) feature.Module {
-	workerGuild := d.Config.GuildID
-	if d.Config.MultiGuild {
-		workerGuild = ""
-	}
-	worker := &service{guild: workerGuild}
+	worker := &service{guild: ""}
 	if d.Store != nil {
 		worker.repo = &repository{db: d.Store.SQL(), allowed: d.Store.GroupAllowed}
 	}

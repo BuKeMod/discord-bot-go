@@ -483,7 +483,7 @@ func (s *Store) ModuleEnabled(ctx context.Context, guild, module string) (bool, 
 	var enabled int
 	err := s.db.QueryRowContext(ctx, "SELECT enabled FROM guild_modules WHERE guild=? AND module=?", guild, module).Scan(&enabled)
 	if err == sql.ErrNoRows {
-		if module == "ticket_no_archive" || module == "member_logs" || module == "message_logs" {
+		if module == "ticket_no_archive" || module == "ticket_transcripts" || module == "member_logs" || module == "message_logs" {
 			return false, nil
 		}
 		group, ok := guildmodule.Lookup(module)

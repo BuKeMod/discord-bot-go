@@ -6,7 +6,7 @@
 
 1. สร้าง Application และ Bot ใน [Discord Developer Portal](https://discord.com/developers/applications) แล้วเก็บ Bot Token เป็นความลับ
 2. เชิญบอทด้วย scope `bot` และ `applications.commands` ให้สิทธิ์ View Channels และ Send Messages ในห้องทดสอบ
-3. โดยค่าเริ่มต้น บอทรับทุกเซิร์ฟเวอร์ที่เชิญเข้ามา จำกัดเซิร์ฟได้ด้วย `BOT_ALLOWED_GUILDS` ดู [การตั้งค่า ENV](maintenance.md#รายการ-env)
+3. บอทใช้ Token เดียวและรับทุกเซิร์ฟเวอร์ที่เชิญเข้ามา ผู้ดูแลตั้งค่าแยกกันในแต่ละเซิร์ฟเวอร์ผ่าน `/setup`
 
 ## ดาวน์โหลดและเปิดครั้งแรก
 

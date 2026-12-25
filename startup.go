@@ -70,10 +70,15 @@ func prompt(ctx context.Context, secret bool) (string, error) {
 }
 
 func setup(ctx context.Context, read func(context.Context, bool) (string, error)) (config.Config, func() error, error) {
-	if os.Getenv("DISCORD_TOKEN") != "" || os.Getenv("DISCORD_GUILD_ID") != "" || os.Getenv("MULTI_GUILD") != "" {
-		return config.Config{}, nil, errors.New("พบค่าจาก environment ให้แก้ DISCORD_TOKEN และค่าขอบเขตเซิร์ฟเวอร์ที่นั่น หรือล้างค่าก่อนใช้ -setup")
+	if os.Getenv("DISCORD_TOKEN") != "" {
+		return config.Config{}, nil, errors.New("พบ DISCORD_TOKEN ใน environment ให้ล้างค่านี้ก่อนใช้ -setup")
 	}
-	fmt.Println("ตั้งค่า Bot Token กด Enter เว้นว่างเพื่อยกเลิก (ขอบเขตเซิร์ฟเวอร์เดิมจะคงเดิม)")
+	for _, key := range []string{"DISCORD_GUILD_ID", "MULTI_GUILD", "BOT_ALLOWED_GUILDS"} {
+		if _, ok := os.LookupEnv(key); ok {
+			return config.Config{}, nil, fmt.Errorf("%s is no longer supported; remove it from the environment before using -setup", key)
+		}
+	}
+	fmt.Println("ตั้งค่า Bot Token กด Enter เว้นว่างเพื่อยกเลิก")
 	fmt.Println("เปิด https://discord.com/developers/applications เลือก Bot แล้วเชิญบอทด้วย bot และ applications.commands")
 	fmt.Print("Bot Token (ซ่อนขณะพิมพ์) > ")
 	token, err := read(ctx, true)

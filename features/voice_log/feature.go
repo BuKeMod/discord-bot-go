@@ -57,7 +57,7 @@ func (m *module) onVoiceStateUpdate(s *discordgo.Session, e *discordgo.VoiceStat
 	}
 	guildID := e.GuildID
 	if guildID == "" {
-		guildID = m.Config.GuildID
+		return
 	}
 	if guildID == "" || e.UserID == "" {
 		return

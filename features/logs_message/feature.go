@@ -153,7 +153,7 @@ func (m *module) onMessageUpdate(s *discordgo.Session, e *discordgo.MessageUpdat
 		guildID = cached.guildID
 	}
 	if guildID == "" {
-		guildID = m.Config.GuildID
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -215,7 +215,7 @@ func (m *module) onMessageDelete(s *discordgo.Session, e *discordgo.MessageDelet
 
 	guildID := e.GuildID
 	if guildID == "" {
-		guildID = m.Config.GuildID
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

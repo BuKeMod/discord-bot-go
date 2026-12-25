@@ -10,7 +10,6 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 	"personal-discord-bot/features"
-	"personal-discord-bot/internal/config"
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/storage"
 )
@@ -35,7 +34,7 @@ func TestAdminPanelReportsFailedBulkChange(t *testing.T) {
 		reply = string(body)
 		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("{}"))}, err
 	})}
-	h := Handler{Registry: reg, Store: store, Config: config.Config{GuildID: "g"}}
+	h := Handler{Registry: reg, Store: store}
 	action := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
 		ID: "id", Token: "fixture", GuildID: "g", Type: discordgo.InteractionMessageComponent,
 		Member: &discordgo.Member{User: &discordgo.User{ID: "admin"}, Permissions: discordgo.PermissionAdministrator},
@@ -74,7 +73,6 @@ func TestModuleInterception(t *testing.T) {
 	h := &Handler{
 		Registry: reg,
 		Store:    store,
-		Config:   config.Config{MultiGuild: true},
 	}
 
 	var capturedBody string

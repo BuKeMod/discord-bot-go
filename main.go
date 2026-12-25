@@ -127,8 +127,8 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 		if (*clearGlobal && globalScope) || (*clearGuild && !globalScope) {
 			return errors.New("cannot clear the target scope")
 		}
-		if (!globalScope || *clearGuild) && !config.Snowflake(c.GuildID) {
-			return errors.New("guild sync requires a valid DISCORD_GUILD_ID")
+		if *clearGuild {
+			return errors.New("guild command cleanup requires a guild-specific configuration, which public multi-guild mode does not use")
 		}
 	}
 	if *check || *doctor {
@@ -161,7 +161,7 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 		showIntents(intents)
 		slog.Info("ค่าจาก ENV ใช้เริ่มต้นเท่านั้น บอทตรวจสิทธิ์ Intent จาก Discord เมื่อเปิดระบบ")
 		slog.Info("local configuration is valid",
-			"scope", scope, "guild", c.GuildID, "db_path", c.DBPath, "commands", names,
+			"scope", scope, "db_path", c.DBPath, "commands", names,
 			"requires_server_members_intent", intents&discordgo.IntentsGuildMembers != 0,
 			"requires_message_content_intent", intents&discordgo.IntentsMessageContent != 0)
 		if *check {
@@ -191,18 +191,7 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 		return discordError(err, "ยืนยันตัวตนกับ Discord")
 	}
 	if *doctor || save != nil {
-		if !c.MultiGuild {
-			guild, err := s.Guild(c.GuildID, discordgo.WithContext(ctx))
-			if err != nil {
-				return discordError(err, "ตรวจ Server ID")
-			}
-			if guild.ID != c.GuildID {
-				return errors.New("Server ID ไม่ตรงกับข้อมูลจาก Discord")
-			}
-			slog.Info("Discord guild accessible", "guild", guild.ID)
-		} else {
-			slog.Info("MULTI_GUILD เปิดอยู่ ข้ามการตรวจรายเซิร์ฟเวอร์")
-		}
+		slog.Info("public multi-guild scope selected")
 		if save != nil {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -247,17 +236,17 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 		return nil
 	}
 	if *listCmds {
-		return commands.ListCommands(s, me.ID, c.GuildID)
+		return commands.ListCommands(s, me.ID, "")
 	}
 	if *clearAll {
-		return commands.ClearAll(s, me.ID, c.GuildID)
+		return commands.ClearAll(s, me.ID, "")
 	}
 	if *clearGlobal && !*register && !*syncCommands && !*preview {
 		return commands.ClearGlobal(s, me.ID)
 	}
 	registerCommands := func(registry *feature.Registry) error {
-		return commands.Sync(s, me.ID, c.GuildID, registry, commands.SyncOptions{
-			Global: *global || c.GlobalCommands, Preview: *preview, Prune: *prune, ClearGlobal: *clearGlobal, ClearGuild: *clearGuild,
+		return commands.Sync(s, me.ID, "", registry, commands.SyncOptions{
+			Global: true, Preview: *preview, Prune: *prune, ClearGlobal: *clearGlobal, ClearGuild: false,
 		})
 	}
 	if *register || *preview {
@@ -294,7 +283,7 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	defer registry.Stop()
 	s.Identify.Intents = registry.Intents()
 	s.State.TrackVoice = s.Identify.Intents&discordgo.IntentsGuildVoiceStates != 0
-	h := &commands.Handler{Registry: registry, Config: c, Store: store}
+	h := &commands.Handler{Registry: registry, Store: store}
 	events := newGate("events", 16, 64)
 	interactions := newGate("interactions", 8, 8)
 	stopWork := func() {
@@ -416,7 +405,7 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	if tty {
 		fmt.Println("บอทพร้อมแล้ว ลอง /ping ใน Discord กด Ctrl+C เพื่อหยุด")
 	}
-	slog.Info("bot started", "multi_guild", c.MultiGuild, "guild", c.GuildID, "members_intent", c.WelcomeEnabled)
+	slog.Info("bot started", "scope", "public multi-guild", "members_intent", c.WelcomeEnabled)
 	<-ctx.Done()
 	slog.Info("shutting down")
 	if dashboardServer != nil {
@@ -477,19 +466,7 @@ func main() {
 
 // Apply owner limits before starting any feature, including recovery workers.
 func configureGuilds(store *storage.Store, c config.Config) {
-	allowed := c.AllowedGuilds
-	configure := store.ConfigureMultiGuilds
-	if !c.MultiGuild {
-		allowed = []string{c.GuildID}
-		configure = store.ConfigureGuilds
-	}
-	configure(allowed, c.DeniedModules, map[string]bool{
-		"welcome":            c.WelcomeEnabled,
-		"roles":              false, // v1.0.0 also required explicit guild opt-in.
-		"member_logs":        c.MemberLogsEnabled,
-		"message_logs":       c.MessageLogsEnabled,
-		"ticket_transcripts": c.HasMessageContent(),
-	})
+	store.ConfigureGuilds(nil, c.DeniedModules, nil)
 }
 
 // Discord application flags describe available gateway capabilities. They
