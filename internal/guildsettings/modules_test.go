@@ -3,6 +3,7 @@ package guildsettings
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -294,5 +295,140 @@ func TestSetModuleSerializesGuildNotificationsWithoutBlockingOtherGuilds(t *test
 	on, version, err := store.GetGuildModuleVersion(t.Context(), "a", "tickets")
 	if err != nil || !on || version != 2 {
 		t.Fatalf("final state = %v/%d, %v", on, version, err)
+	}
+}
+
+func TestBulkPreviewIncludesEveryFilteredPageAndRejectsMembershipChange(t *testing.T) {
+	store, err := storage.Open(filepath.Join(t.TempDir(), "bulk.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	modules := make([]feature.Module, 0, 12)
+	for i := 0; i < 12; i++ {
+		key := fmt.Sprintf("bulk%02d", i)
+		modules = append(modules, feature.Module{Name: key, Group: key, Descriptor: feature.Descriptor{ID: key, Name: "Bulk group", Description: "bulk selection", DefaultEnabled: true}})
+	}
+	defaults := make(map[string]bool, len(modules))
+	for _, module := range modules {
+		defaults[module.Group] = true
+	}
+	store.RegisterModules(defaults)
+	first, err := feature.New(modules...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filter := ModuleFilter{Search: "bulk", Status: "enabled"}
+	preview, err := PreviewBulk(t.Context(), store, first, "g", filter, false)
+	if err != nil || preview.Matched != 12 || preview.Changing != 12 || len(preview.Changes) != 12 || len(preview.Candidates) != 12 {
+		t.Fatalf("preview narrowed selection to a page: %+v %v", preview, err)
+	}
+	replacement, err := feature.New(
+		feature.Module{Name: "bulk00", Group: "bulk00", Descriptor: feature.Descriptor{ID: "bulk00", Name: "Bulk group", Description: "bulk selection", DefaultEnabled: true}},
+		feature.Module{Name: "replacement", Group: "replacement", Descriptor: feature.Descriptor{ID: "replacement", Name: "Bulk group", Description: "bulk selection", DefaultEnabled: true}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyBulk(t.Context(), store, replacement, "g", filter, preview, false); !errors.Is(err, ErrBulkMembershipChanged) {
+		t.Fatalf("same-size different IDs accepted: %v", err)
+	}
+}
+
+func TestBulkPreviewRechecksOwnerEligibility(t *testing.T) {
+	store, err := storage.Open(filepath.Join(t.TempDir(), "bulk-policy.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	reg, err := feature.New(
+		feature.Module{Name: "alpha", Group: "alpha", Descriptor: feature.Descriptor{ID: "alpha", Name: "Alpha", DefaultEnabled: true}},
+		feature.Module{Name: "beta", Group: "beta", Descriptor: feature.Descriptor{ID: "beta", Name: "Beta", DefaultEnabled: true}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := PreviewBulk(t.Context(), store, reg, "g", ModuleFilter{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetGuildModuleRestriction(t.Context(), "owner", "g", "alpha", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyBulk(t.Context(), store, reg, "g", ModuleFilter{}, preview, false); !errors.Is(err, ErrBulkMembershipChanged) {
+		t.Fatalf("changed eligible set accepted: %v", err)
+	}
+}
+
+func TestBulkAndSingleTransitionsShareGuildNotificationLock(t *testing.T) {
+	store, err := storage.Open(filepath.Join(t.TempDir(), "bulk-lock.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	reg, err := feature.New(
+		feature.Module{Name: "alpha", Group: "alpha", Descriptor: feature.Descriptor{ID: "alpha", Name: "Alpha", DefaultEnabled: true}, GroupDisabled: func(string) { entered <- struct{}{}; <-release }},
+		feature.Module{Name: "beta", Group: "beta", Descriptor: feature.Descriptor{ID: "beta", Name: "Beta", DefaultEnabled: true}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.RegisterModules(map[string]bool{"alpha": true, "beta": true})
+	preview, err := PreviewBulk(t.Context(), store, reg, "lock-guild", ModuleFilter{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstDone := make(chan error, 1)
+	go func() { firstDone <- SetModuleAtVersion(t.Context(), store, reg, "lock-guild", "alpha", false, 0) }()
+	<-entered
+	bulkDone := make(chan error, 1)
+	go func() { bulkDone <- ApplyBulk(t.Context(), store, reg, "lock-guild", ModuleFilter{}, preview, false) }()
+	select {
+	case err := <-bulkDone:
+		t.Fatalf("bulk change passed the disable notification lock: %v", err)
+	case <-time.After(25 * time.Millisecond):
+	}
+	close(release)
+	if err := <-firstDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-bulkDone; err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"alpha", "beta"} {
+		if store.IsModuleEnabled(t.Context(), "lock-guild", key) {
+			t.Fatalf("%s remained enabled", key)
+		}
+	}
+}
+
+func TestBulkDisableNotifiesOnlyChangedGroupsOnce(t *testing.T) {
+	store, err := storage.Open(filepath.Join(t.TempDir(), "bulk-notify.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	store.RegisterModules(map[string]bool{"alpha": true, "beta": true})
+	counts := map[string]int{}
+	reg, err := feature.New(
+		feature.Module{Name: "alpha", Group: "alpha", Descriptor: feature.Descriptor{ID: "alpha", Name: "Alpha", DefaultEnabled: true}, GroupDisabled: func(guild string) { counts[guild+":alpha"]++ }},
+		feature.Module{Name: "beta", Group: "beta", Descriptor: feature.Descriptor{ID: "beta", Name: "Beta", DefaultEnabled: true}, GroupDisabled: func(guild string) { counts[guild+":beta"]++ }},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := PreviewBulk(t.Context(), store, reg, "notify-guild", ModuleFilter{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyBulk(t.Context(), store, reg, "notify-guild", ModuleFilter{}, preview, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyBulk(t.Context(), store, reg, "notify-guild", ModuleFilter{}, preview, false); err != nil {
+		t.Fatal(err)
+	}
+	if counts["notify-guild:alpha"] != 1 || counts["notify-guild:beta"] != 1 || counts["notify-guild:"] != 0 {
+		t.Fatalf("disable notifications: %#v", counts)
 	}
 }

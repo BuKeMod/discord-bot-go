@@ -39,13 +39,14 @@ func TestAdminPanelReportsFailedBulkChange(t *testing.T) {
 	action := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
 		ID: "id", Token: "fixture", GuildID: "g", Type: discordgo.InteractionMessageComponent,
 		Member: &discordgo.Member{User: &discordgo.User{ID: "admin"}, Permissions: discordgo.PermissionAdministrator},
-		Data:   discordgo.MessageComponentInteractionData{CustomID: "module_action_disable_all"},
+		Data:   discordgo.MessageComponentInteractionData{CustomID: "module_bulk_start:off"},
 	}}
 	h.Handle(session, action)
-	if !strings.Contains(reply, "module_confirm_disable_all") {
+	confirm := regexp.MustCompile(`module_bulk_confirm:[^" ]+`).FindString(reply)
+	if confirm == "" || len(confirm) > 100 {
 		t.Fatalf("missing review step %s", reply)
 	}
-	action.Data = discordgo.MessageComponentInteractionData{CustomID: "module_confirm_disable_all"}
+	action.Data = discordgo.MessageComponentInteractionData{CustomID: confirm}
 	h.Handle(session, action)
 	if !strings.Contains(reply, "บันทึกการตั้งค่าไม่สำเร็จ") || strings.Contains(reply, "private failure") {
 		t.Fatalf("unexpected failure reply %s", reply)

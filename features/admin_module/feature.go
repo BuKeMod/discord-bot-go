@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -126,6 +125,9 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 		})
 		return true, nil
 	}
+	if strings.HasPrefix(customID, "module_bulk_") && (i.Member.User == nil || i.Member.User.ID == "") {
+		return true, respondModuleFailure(s, i)
+	}
 
 	if h.Store == nil {
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
@@ -146,6 +148,7 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 			if err := json.Unmarshal([]byte(data), &filter); err != nil {
 				return true, respondModuleFailure(s, i)
 			}
+			filter.ViewID = h.views.remember(i.GuildID, filter)
 		case "module_toggle_select", "module_return":
 			view, found := h.views.get(i.GuildID, data)
 			if !found {
@@ -154,6 +157,68 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 			view.Session, view.Registry = s, filter.Registry
 			filter = view
 			customID = kind
+		case "module_bulk_start":
+			target := data == "on" || strings.HasPrefix(data, "on:")
+			if data != "on" && data != "off" && !strings.HasPrefix(data, "on:") && !strings.HasPrefix(data, "off:") {
+				return true, respondModuleFailure(s, i)
+			}
+			if idx := strings.IndexByte(data, ':'); idx >= 0 {
+				view, found := h.views.get(i.GuildID, data[idx+1:])
+				if !found {
+					return true, respondStaleModuleVersion(s, i)
+				}
+				view.Session, view.Registry = s, filter.Registry
+				filter = view
+			}
+			preview, err := guildsettings.PreviewBulk(ctx, h.Store, feature.CurrentRegistry(ctx), i.GuildID, guildsettings.ModuleFilter{Search: filter.Search, Category: filter.Category, Status: filter.Status}, target)
+			if err != nil {
+				return true, respondModuleFailure(s, i)
+			}
+			actor := ""
+			if i.Member != nil && i.Member.User != nil {
+				actor = i.Member.User.ID
+			}
+			token := h.views.rememberBulk(i.GuildID, actor, filter, preview, target)
+			return true, h.renderBulkPreviewPage(s, i, token, bulkView{guild: i.GuildID, actor: actor, filter: guildsettings.ModuleFilter{Search: filter.Search, Category: filter.Category, Status: filter.Status}, preview: preview, target: target}, 0)
+		case "module_bulk_page", "module_bulk_confirm", "module_bulk_cancel":
+			token, pageValue := data, ""
+			if kind == "module_bulk_page" {
+				parts := strings.Split(data, ":")
+				if len(parts) != 2 {
+					return true, respondStaleModuleVersion(s, i)
+				}
+				pageValue, token = parts[0], parts[1]
+			}
+			actor := ""
+			if i.Member != nil && i.Member.User != nil {
+				actor = i.Member.User.ID
+			}
+			view, found := h.views.getBulk(i.GuildID, actor, token)
+			if !found {
+				return true, respondStaleModuleVersion(s, i)
+			}
+			if kind == "module_bulk_page" {
+				page, err := strconv.Atoi(pageValue)
+				if err != nil || page < 0 {
+					return true, respondModuleFailure(s, i)
+				}
+				return true, h.renderBulkPreviewPage(s, i, token, view, page)
+			}
+			if kind == "module_bulk_cancel" {
+				filter.Search, filter.Category, filter.Status = view.filter.Search, view.filter.Category, view.filter.Status
+				filter.ViewID = h.views.remember(i.GuildID, filter)
+				customID = "module_action_refresh"
+			}
+			if kind == "module_bulk_cancel" {
+				break
+			}
+			if err := guildsettings.ApplyBulk(ctx, h.Store, feature.CurrentRegistry(ctx), i.GuildID, view.filter, view.preview, view.target); err != nil {
+				if errors.Is(err, guildsettings.ErrBulkMembershipChanged) || errors.Is(err, guildsettings.ErrStaleModuleVersion) {
+					return true, respondStaleModuleVersion(s, i)
+				}
+				return true, respondModuleFailure(s, i)
+			}
+			filter.Search, filter.Category, filter.Status = view.filter.Search, view.filter.Category, view.filter.Status
 		}
 	}
 	if strings.HasPrefix(customID, "module_set:") {
@@ -198,7 +263,7 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 		}
 	}
 	switch customID {
-	case "module_toggle_select", "module_action_enable_all", "module_action_disable_all":
+	case "module_toggle_select":
 		id, label, detail := "module_confirm_enable_all", "เปิดระบบทั้งหมด", "เปิดทุกระบบที่อนุญาต การเก็บข้อมูลที่ต้องขออนุญาตแยกจะไม่ถูกเปิดเพิ่ม"
 		cancelID := "module_action_refresh"
 		if customID == "module_action_disable_all" {
@@ -228,24 +293,10 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 			}
 		}
 		return true, u.Menu(s, i, label+"?", detail, u.Row(u.Button(id, "ยืนยัน"), u.Button(cancelID, "ยกเลิก")))
-	case "module_confirm_enable_all":
-		if err := h.Store.SetGuildModulesEnabled(ctx, i.GuildID, true); err != nil {
-			slog.Warn("module setting operation failed", "operation", "enable_all", "guild", i.GuildID)
-			return true, respondModuleFailure(s, i)
-		}
-	case "module_confirm_disable_all":
-		if err := h.Store.SetGuildModulesEnabled(ctx, i.GuildID, false); err != nil {
-			slog.Warn("module setting operation failed", "operation", "disable_all", "guild", i.GuildID)
-			return true, respondModuleFailure(s, i)
-		}
-		feature.NotifyGroupDisabled(ctx, i.GuildID, "")
 	case "module_action_refresh":
 		filter.Refresh = true
 	}
 
-	if customID == "module_confirm_enable_all" || customID == "module_confirm_disable_all" {
-		filter.Registry.InvalidateHealth(i.GuildID, "")
-	}
 	guildName := "เซิร์ฟเวอร์นี้"
 	if s != nil && s.State != nil {
 		if g, err := s.State.Guild(i.GuildID); err == nil && g != nil {
@@ -419,13 +470,13 @@ func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guild
 				discordgo.Button{
 					Label:    "เปิดทั้งหมด",
 					Style:    discordgo.SuccessButton,
-					CustomID: "module_action_enable_all",
+					CustomID: bulkStartID(filter, true),
 					Emoji:    &discordgo.ComponentEmoji{Name: "🟢"},
 				},
 				discordgo.Button{
 					Label:    "ปิดทั้งหมด",
 					Style:    discordgo.DangerButton,
-					CustomID: "module_action_disable_all",
+					CustomID: bulkStartID(filter, false),
 					Emoji:    &discordgo.ComponentEmoji{Name: "🔴"},
 				},
 			},
@@ -442,10 +493,6 @@ func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guild
 	refresh := pageButton(page, "โหลดใหม่")
 	refresh.CustomID = strings.Replace(refresh.CustomID, "module_page:", "module_load:", 1)
 	var pagination discordgo.ActionsRow
-	if len(options) == 0 || strings.TrimSpace(filter.Search+filter.Category+filter.Status) != "" {
-		// Bulk controls currently apply guild-wide, never offer them for a filtered list.
-		nav.Components = nil
-	}
 	// Long queries still support direct navigation via the slash command.
 	if utf8.RuneCountInString(pageButton(pages-1, "").CustomID) <= 100 {
 		nav.Components = append(nav.Components, refresh)
@@ -468,6 +515,57 @@ func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guild
 	}
 	embed.Footer.Text += fmt.Sprintf(" · พบ %d กลุ่ม · หน้า %d/%d", len(options), page+1, pages)
 	return embed, components, nil
+}
+
+func bulkStartID(filter panelFilter, target bool) string {
+	value := "off"
+	if target {
+		value = "on"
+	}
+	if filter.ViewID != "" {
+		return "module_bulk_start:" + value + ":" + filter.ViewID
+	}
+	return "module_bulk_start:" + value
+}
+
+func (h *handler) renderBulkPreviewPage(s *discordgo.Session, i *discordgo.InteractionCreate, token string, view bulkView, page int) error {
+	const pageSize = 10
+	pages := max(1, (len(view.preview.Changes)+pageSize-1)/pageSize)
+	page = max(0, min(page, pages-1))
+	var b strings.Builder
+	fmt.Fprintf(&b, "คำค้น %q · หมวด %q · สถานะ %q\n", shorten(view.filter.Search, 100), shorten(view.filter.Category, 50), shorten(view.filter.Status, 30))
+	fmt.Fprintf(&b, "ตรงเงื่อนไข %d · จะเปลี่ยน %d · อยู่ที่เป้าหมายแล้ว %d · ยกเว้น %d\n", view.preview.Matched, view.preview.Changing, view.preview.Already, view.preview.Excluded)
+	if view.target {
+		b.WriteString("การเก็บข้อมูลที่เคยอนุญาตจะกลับมาทำงานเมื่อผ่านเงื่อนไข ระบบจะคงค่าความยินยอมที่ตั้งไว้\n")
+	} else {
+		b.WriteString("งานที่กำลังทำในกลุ่มที่จะปิดจะหยุดหลังบันทึกสำเร็จ\n")
+	}
+	b.WriteString("กลุ่มที่จะเปลี่ยน\n")
+	start, end := page*pageSize, min((page+1)*pageSize, len(view.preview.Changes))
+	if start == end {
+		b.WriteString("ไม่มีรายการ\n")
+	}
+	for _, group := range view.preview.Changes[start:end] {
+		fmt.Fprintf(&b, "• %s [%s]\n", shorten(group.Name, 80), shorten(group.Key, 80))
+	}
+	fmt.Fprintf(&b, "หน้า %d/%d", page+1, pages)
+	rows := []discordgo.MessageComponent{}
+	var nav []discordgo.MessageComponent
+	if page > 0 {
+		nav = append(nav, u.Button(fmt.Sprintf("module_bulk_page:%d:%s", page-1, token), "ก่อนหน้า"))
+	}
+	if page+1 < pages {
+		nav = append(nav, u.Button(fmt.Sprintf("module_bulk_page:%d:%s", page+1, token), "ถัดไป"))
+	}
+	if len(nav) > 0 {
+		rows = append(rows, u.Row(nav...))
+	}
+	confirmLabel := "ยืนยันเปิด"
+	if !view.target {
+		confirmLabel = "ยืนยันปิด"
+	}
+	rows = append(rows, u.Row(u.Button("module_bulk_confirm:"+token, confirmLabel), u.Button("module_bulk_cancel:"+token, "ยกเลิก")))
+	return u.Menu(s, i, "ตรวจผลกระทบก่อนเปลี่ยนหลายกลุ่ม", b.String(), rows...)
 }
 
 func shorten(s string, limit int) string {

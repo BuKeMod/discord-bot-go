@@ -117,3 +117,68 @@ func TestExistingWritersInvalidatePreviouslyDisplayedModuleVersion(t *testing.T)
 		t.Fatalf("expected two committed transitions: enabled=%t version=%d err=%v", enabled, next, err)
 	}
 }
+
+func TestModuleBatchChecksFullKeySetAndRollsBackWrites(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(filepath.Join(t.TempDir(), "batch.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.RegisterModules(map[string]bool{"a": true, "b": true, "c": true})
+	if _, _, err := s.SetModuleBatchAtVersion(ctx, "g", false, []string{"a", "c"}, []ModuleVersion{{Key: "a"}, {Key: "b"}}); !errors.Is(err, ErrModuleBatchMembershipChanged) {
+		t.Fatalf("same-size different key set accepted: %v", err)
+	}
+	if _, err := s.SQL().ExecContext(ctx, `CREATE TRIGGER reject_b BEFORE INSERT ON guild_modules WHEN NEW.module='b' BEGIN SELECT RAISE(ABORT, 'rejected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.SetModuleBatchAtVersion(ctx, "g", false, []string{"a", "b"}, []ModuleVersion{{Key: "a"}, {Key: "b"}}); err == nil {
+		t.Fatal("expected batch write failure")
+	}
+	for _, key := range []string{"a", "b"} {
+		on, version, err := s.GetGuildModuleVersion(ctx, "g", key)
+		if err != nil || !on || version != 0 {
+			t.Fatalf("partial batch persisted for %s: %v/%d %v", key, on, version, err)
+		}
+	}
+}
+
+func TestModuleBatchSkipsAlreadyAtTargetVersion(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "already.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.RegisterModules(map[string]bool{"a": true})
+	changed, disabled, err := s.SetModuleBatchAtVersion(t.Context(), "g", true, []string{"a"}, []ModuleVersion{{Key: "a", Version: 99}})
+	if err != nil || changed || len(disabled) != 0 {
+		t.Fatalf("already-at-target key was not ignored: %v %v %v", changed, disabled, err)
+	}
+}
+
+func TestModuleBatchRejectsStaleRequiredChangeAtomically(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "batch-stale.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.RegisterModules(map[string]bool{"a": true, "b": true})
+	for _, transition := range []struct {
+		key     string
+		enabled bool
+		version int64
+	}{{"a", false, 0}, {"a", true, 1}} {
+		if changed, _, err := s.SetModuleEnabledAtVersion(t.Context(), "g", transition.key, transition.enabled, transition.version); err != nil || !changed {
+			t.Fatalf("prepare version: %v %v", changed, err)
+		}
+	}
+	if _, _, err := s.SetModuleBatchAtVersion(t.Context(), "g", false, []string{"a", "b"}, []ModuleVersion{{Key: "a", Version: 0}, {Key: "b", Version: 0}}); !errors.Is(err, ErrStaleModuleVersion) {
+		t.Fatalf("stale required transition accepted: %v", err)
+	}
+	for _, key := range []string{"a", "b"} {
+		on, _, err := s.GetGuildModuleVersion(t.Context(), "g", key)
+		if err != nil || !on {
+			t.Fatalf("stale batch partially applied %s: %v %v", key, on, err)
+		}
+	}
+}

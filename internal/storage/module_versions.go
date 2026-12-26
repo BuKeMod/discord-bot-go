@@ -11,6 +11,92 @@ import (
 
 // ErrStaleModuleVersion means a required transition was based on an older view.
 var ErrStaleModuleVersion = errors.New("guild module setting changed; refresh and try again")
+var ErrModuleBatchMembershipChanged = errors.New("guild module bulk membership changed; refresh and confirm again")
+
+type ModuleVersion struct {
+	Key     string
+	Version int64
+}
+
+// SetModuleBatchAtVersion atomically validates the complete candidate and
+// eligible key sets, then applies only transitions still needed at their view
+// versions. Owner restrictions and state are read inside the write transaction.
+func (s *Store) SetModuleBatchAtVersion(ctx context.Context, guild string, enabled bool, candidates []string, expected []ModuleVersion) (bool, []string, error) {
+	if s == nil || s.db == nil || guild == "" {
+		return false, nil, errors.New("storage unavailable or guild is required")
+	}
+	if !s.GuildAllowed(guild) {
+		return false, nil, errors.New("guild not allowed")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, nil, err
+	}
+	defer tx.Rollback()
+	eligible := make([]string, 0, len(candidates))
+	states := make(map[string]struct {
+		enabled bool
+		version int64
+	}, len(candidates))
+	for _, key := range candidates {
+		denied, checkErr := s.moduleDenied(ctx, tx, guild, key)
+		if checkErr != nil {
+			return false, nil, checkErr
+		}
+		if denied {
+			continue
+		}
+		eligible = append(eligible, key)
+		current, version, readErr := s.readModuleSetting(ctx, tx, guild, key)
+		if readErr != nil {
+			return false, nil, readErr
+		}
+		states[key] = struct {
+			enabled bool
+			version int64
+		}{current, version}
+	}
+	if !sameModuleKeys(eligible, expected) {
+		return false, nil, ErrModuleBatchMembershipChanged
+	}
+	changed, disabled := false, []string{}
+	for _, item := range expected {
+		state := states[item.Key]
+		if state.enabled == enabled {
+			continue
+		}
+		if state.version != item.Version {
+			return false, nil, ErrStaleModuleVersion
+		}
+		if err := writeModuleSetting(ctx, tx, guild, item.Key, enabled, true); err != nil {
+			return false, nil, err
+		}
+		changed = true
+		if !enabled {
+			disabled = append(disabled, item.Key)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, nil, fmt.Errorf("commit module batch transition: %w", err)
+	}
+	return changed, disabled, nil
+}
+
+func sameModuleKeys(keys []string, expected []ModuleVersion) bool {
+	if len(keys) != len(expected) {
+		return false
+	}
+	set := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		set[key] = true
+	}
+	for _, item := range expected {
+		if !set[item.Key] {
+			return false
+		}
+	}
+	return true
+}
 
 // GetGuildModuleVersion returns the configured switch and its transition version.
 // An absent version row is version zero.

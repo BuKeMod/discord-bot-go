@@ -19,6 +19,10 @@ func SelectModules(ctx context.Context, store *storage.Store, registry *feature.
 	if err != nil {
 		return nil, err
 	}
+	return selectGroups(groups, registry, filter), nil
+}
+
+func selectGroups(groups []ToggleGroup, registry *feature.Registry, filter ModuleFilter) []ToggleGroup {
 	terms := strings.Fields(strings.ToLower(filter.Search))
 	category, status := normalize(filter.Category), normalize(filter.Status)
 	selected := groups[:0]
@@ -37,7 +41,7 @@ func SelectModules(ctx context.Context, store *storage.Store, registry *feature.
 		}
 		selected = append(selected, g)
 	}
-	return selected, nil
+	return selected
 }
 
 func normalize(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }

@@ -2,8 +2,12 @@ package admin_module
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"sync"
 	"time"
+
+	"personal-discord-bot/internal/guildsettings"
 )
 
 type panelView struct {
@@ -15,6 +19,62 @@ type panelView struct {
 type panelViews struct {
 	mu    sync.Mutex
 	views map[string]panelView
+	bulk  map[string]bulkView
+}
+
+type bulkView struct {
+	guild, actor string
+	filter       guildsettings.ModuleFilter
+	preview      guildsettings.BulkPreview
+	target       bool
+	expires      time.Time
+}
+
+func (p *panelViews) rememberBulk(guild, actor string, filter panelFilter, preview guildsettings.BulkPreview, target bool) string {
+	data, _ := json.Marshal(struct {
+		Guild, Actor string
+		Filter       panelFilter
+		Target       bool
+	}{guild, actor, filter, target})
+	id := componentTag(fmt.Sprintf("%s:%d:%s", data, time.Now().UnixNano(), strings.Join(preview.Candidates, ",")))[:16]
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.bulk == nil {
+		p.bulk = make(map[string]bulkView)
+	}
+	now := time.Now()
+	for key, view := range p.bulk {
+		if !now.Before(view.expires) {
+			delete(p.bulk, key)
+		}
+	}
+	const maxBulkViews = 256
+	if len(p.bulk) >= maxBulkViews {
+		var oldestID string
+		var oldest time.Time
+		for key, view := range p.bulk {
+			if oldest.IsZero() || view.expires.Before(oldest) {
+				oldestID, oldest = key, view.expires
+			}
+		}
+		delete(p.bulk, oldestID)
+	}
+	p.bulk[id] = bulkView{guild: guild, actor: actor, filter: guildsettings.ModuleFilter{Search: filter.Search, Category: filter.Category, Status: filter.Status}, preview: preview, target: target, expires: now.Add(10 * time.Minute)}
+	return id
+}
+
+func (p *panelViews) getBulk(guild, actor, id string) (bulkView, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	view, ok := p.bulk[id]
+	if !ok || view.guild != guild || view.actor != actor {
+		return bulkView{}, false
+	}
+	if !time.Now().Before(view.expires) {
+		delete(p.bulk, id)
+		return bulkView{}, false
+	}
+	return view, true
 }
 
 func (p *panelViews) remember(guild string, filter panelFilter) string {

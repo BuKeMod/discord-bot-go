@@ -70,6 +70,10 @@ func ToggleGroups(ctx context.Context, store *storage.Store, registry *feature.R
 	lock := moduleGuildLock(guild)
 	lock.Lock()
 	defer lock.Unlock()
+	return toggleGroupsLocked(ctx, store, registry, guild)
+}
+
+func toggleGroupsLocked(ctx context.Context, store *storage.Store, registry *feature.Registry, guild string) ([]ToggleGroup, error) {
 	groups := catalogGroups(registry)
 	for i := range groups {
 		group := &groups[i]
@@ -130,6 +134,118 @@ func ToggleGroups(ctx context.Context, store *storage.Store, registry *feature.R
 		}
 	}
 	return groups, nil
+}
+
+// BulkPreview captures every matched primary toggle, including groups already
+// at the requested state. Restricted groups are counted as excluded.
+type BulkPreview struct {
+	Matched, Changing, Already, Excluded int
+	Changes                              []BulkChange
+	Eligible                             []BulkChange
+	Candidates                           []string
+}
+
+type BulkChange struct {
+	Key     string
+	Name    string
+	Enabled bool
+	Version int64
+}
+
+func PreviewBulk(ctx context.Context, store *storage.Store, registry *feature.Registry, guild string, filter ModuleFilter, target bool) (BulkPreview, error) {
+	groups, err := SelectModules(ctx, store, registry, guild, filter)
+	if err != nil {
+		return BulkPreview{}, err
+	}
+	p := BulkPreview{Matched: len(groups)}
+	for _, g := range groups {
+		p.Candidates = append(p.Candidates, g.Key)
+		if !g.Allowed {
+			p.Excluded++
+			continue
+		}
+		c := BulkChange{Key: g.Key, Name: g.Name, Enabled: g.Enabled, Version: g.Version}
+		p.Eligible = append(p.Eligible, c)
+		if g.Enabled == target {
+			p.Already++
+		} else {
+			p.Changing++
+			p.Changes = append(p.Changes, c)
+		}
+	}
+	return p, nil
+}
+
+// ApplyBulk revalidates the complete matched membership under the guild lock,
+// then commits all required transitions before notifying disabled groups.
+func ApplyBulk(ctx context.Context, store *storage.Store, registry *feature.Registry, guild string, filter ModuleFilter, preview BulkPreview, target bool) error {
+	lock := moduleGuildLock(guild)
+	lock.Lock()
+	defer lock.Unlock()
+	groups, err := toggleGroupsLocked(ctx, store, registry, guild)
+	if err != nil {
+		return err
+	}
+	matched := selectGroups(groups, registry, filter)
+	eligible := make([]BulkChange, 0, len(matched))
+	candidates := make([]string, 0, len(matched))
+	for _, g := range matched {
+		candidates = append(candidates, g.Key)
+		if !g.Allowed {
+			continue
+		}
+		eligible = append(eligible, BulkChange{Key: g.Key, Name: g.Name, Enabled: g.Enabled, Version: g.Version})
+	}
+	if !sameBulkKeys(candidates, preview.Candidates) {
+		return ErrBulkMembershipChanged
+	}
+	if !sameBulkKeys(keysForBulk(eligible), keysForBulk(preview.Eligible)) {
+		return ErrBulkMembershipChanged
+	}
+	expected := make([]storage.ModuleVersion, len(preview.Eligible))
+	for i, item := range preview.Eligible {
+		expected[i] = storage.ModuleVersion{Key: item.Key, Version: item.Version}
+	}
+	changed, disabled, err := store.SetModuleBatchAtVersion(ctx, guild, target, candidates, expected)
+	if errors.Is(err, storage.ErrModuleBatchMembershipChanged) {
+		return ErrBulkMembershipChanged
+	}
+	if err != nil {
+		return err
+	}
+	if changed && registry != nil {
+		registry.InvalidateHealth(guild, "")
+		for _, key := range disabled {
+			registry.NotifyGroupDisabled(guild, key)
+		}
+	}
+	return nil
+}
+
+func keysForBulk(changes []BulkChange) []string {
+	keys := make([]string, len(changes))
+	for i, change := range changes {
+		keys[i] = change.Key
+	}
+	return keys
+}
+
+var ErrBulkMembershipChanged = errors.New("bulk module membership changed; refresh and confirm again")
+
+func sameBulkKeys(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	set := make(map[string]bool, len(a))
+	for _, key := range a {
+		set[key] = true
+	}
+	for _, key := range b {
+		if !set[key] {
+			return false
+		}
+	}
+	return true
 }
 
 func catalogGroups(registry *feature.Registry) []ToggleGroup {

@@ -165,14 +165,14 @@ func TestSelectAndBulkRequireConfirmation(t *testing.T) {
 	var reply string
 	s.Client = &http.Client{Transport: capture(func(r *http.Request) { b, _ := io.ReadAll(r.Body); reply = string(b) })}
 	click := func(id string) {
-		i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{ID: "i", Token: "t", GuildID: "g", Type: discordgo.InteractionMessageComponent, Member: &discordgo.Member{Permissions: discordgo.PermissionAdministrator}, Data: discordgo.MessageComponentInteractionData{CustomID: id, Values: []string{"tickets"}}}}
+		i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{ID: "i", Token: "t", GuildID: "g", Type: discordgo.InteractionMessageComponent, Member: &discordgo.Member{Permissions: discordgo.PermissionAdministrator, User: &discordgo.User{ID: "admin"}}, Data: discordgo.MessageComponentInteractionData{CustomID: id, Values: []string{"tickets"}}}}
 		if err := reg.ExecuteComponent(t.Context(), s, i); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, id := range []string{"module_toggle_select", "module_action_disable_all"} {
-		click(id)
-		if !st.IsModuleEnabled(t.Context(), "g", "tickets") || !strings.Contains(reply, "ยืนยัน") {
+	for _, tc := range []struct{ id, marker string }{{"module_toggle_select", "ยืนยัน"}, {"module_bulk_start:off", "ตรงเงื่อนไข 1"}} {
+		click(tc.id)
+		if !st.IsModuleEnabled(t.Context(), "g", "tickets") || !strings.Contains(reply, tc.marker) {
 			t.Fatalf("changed without confirmation %s", reply)
 		}
 		click("module_action_refresh")
@@ -182,13 +182,108 @@ func TestSelectAndBulkRequireConfirmation(t *testing.T) {
 	if st.IsModuleEnabled(t.Context(), "g", "tickets") {
 		t.Fatal("replay toggled tickets back on")
 	}
-	click("module_action_enable_all")
+	click("module_bulk_start:on")
 	if st.IsModuleEnabled(t.Context(), "g", "tickets") {
 		t.Fatal("enabled without confirmation")
 	}
-	click("module_confirm_enable_all")
+	confirmBulk := regexp.MustCompile(`module_bulk_confirm:[^" ]+`).FindString(reply)
+	if confirmBulk == "" || len(confirmBulk) > 100 {
+		t.Fatalf("invalid bulk confirmation ID: %q", confirmBulk)
+	}
+	click(confirmBulk)
 	if !st.IsModuleEnabled(t.Context(), "g", "tickets") {
 		t.Fatal("bulk change lost")
+	}
+}
+
+func TestBulkConfirmationUsesAdminGuildAndActorContext(t *testing.T) {
+	st, err := storage.Open(filepath.Join(t.TempDir(), "context.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	reg, err := feature.New(New(feature.Dependencies{Store: st}), feature.Module{Name: "ticket", Group: "tickets"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := discordgo.New("Bot test")
+	var reply string
+	s.Client = &http.Client{Transport: capture(func(r *http.Request) { b, _ := io.ReadAll(r.Body); reply = string(b) })}
+	actor := &discordgo.Member{Permissions: discordgo.PermissionAdministrator, User: &discordgo.User{ID: "admin-a"}}
+	click := func(guild, id string, member *discordgo.Member) {
+		t.Helper()
+		i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{ID: "i", Token: "t", GuildID: guild, Type: discordgo.InteractionMessageComponent, Member: member, Data: discordgo.MessageComponentInteractionData{CustomID: id}}}
+		if err := reg.ExecuteComponent(t.Context(), s, i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	click("guild-a", "module_bulk_start:on", actor)
+	confirm := regexp.MustCompile(`module_bulk_confirm:[^" ]+`).FindString(reply)
+	if confirm == "" || len(confirm) > 100 {
+		t.Fatalf("invalid bulk confirmation: %q", confirm)
+	}
+	click("guild-b", confirm, actor)
+	click("guild-a", confirm, &discordgo.Member{Permissions: discordgo.PermissionAdministrator, User: &discordgo.User{ID: "admin-b"}})
+	if !st.IsModuleEnabled(t.Context(), "guild-a", "tickets") {
+		t.Fatal("foreign context changed guild settings")
+	}
+	click("guild-a", confirm, &discordgo.Member{User: &discordgo.User{ID: "admin-a"}})
+	if !st.IsModuleEnabled(t.Context(), "guild-a", "tickets") {
+		t.Fatal("non-admin confirmation changed guild settings")
+	}
+	click("guild-a", confirm, actor)
+	if !st.IsModuleEnabled(t.Context(), "guild-a", "tickets") {
+		t.Fatal("authorized administrator confirmation did not apply")
+	}
+}
+
+func TestFilteredBulkPreviewKeepsTheFullSearchScope(t *testing.T) {
+	st, err := storage.Open(filepath.Join(t.TempDir(), "filtered-bulk.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	reg, err := feature.New(New(feature.Dependencies{Store: st}), feature.Module{Name: "ticket", Group: "tickets"}, feature.Module{Name: "party", Group: "party"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := discordgo.New("Bot test")
+	member := &discordgo.Member{Permissions: discordgo.PermissionAdministrator, User: &discordgo.User{ID: "admin"}}
+	ctx, response := feature.ContextWithResponse(t.Context())
+	command := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{GuildID: "g", Member: member, Type: discordgo.InteractionApplicationCommand, Data: discordgo.ApplicationCommandInteractionData{Name: "module", Options: []*discordgo.ApplicationCommandInteractionDataOption{{Name: "search", Type: discordgo.ApplicationCommandOptionString, Value: "tickets " + strings.Repeat("absent ", 20)}}}}}
+	if _, err := reg.Execute(ctx, s, command); err != nil {
+		t.Fatal(err)
+	}
+	var startID string
+	for _, row := range response.Components {
+		if actions, ok := row.(discordgo.ActionsRow); ok {
+			for _, component := range actions.Components {
+				if button, ok := component.(discordgo.Button); ok && strings.HasPrefix(button.CustomID, "module_bulk_start:off:") {
+					startID = button.CustomID
+				}
+			}
+		}
+	}
+	if startID == "" || len(startID) > 100 {
+		t.Fatalf("filtered bulk control unavailable: %q components=%#v", startID, response.Components)
+	}
+	var reply string
+	s.Client = &http.Client{Transport: capture(func(r *http.Request) { b, _ := io.ReadAll(r.Body); reply = string(b) })}
+	click := func(id string) {
+		t.Helper()
+		i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{ID: "i", Token: "t", GuildID: "g", Member: member, Type: discordgo.InteractionMessageComponent, Data: discordgo.MessageComponentInteractionData{CustomID: id}}}
+		if err := reg.ExecuteComponent(t.Context(), s, i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	click(startID)
+	if !strings.Contains(reply, "ตรงเงื่อนไข 1") || !strings.Contains(reply, "tickets") || strings.Contains(reply, "party [party]") {
+		t.Fatalf("preview did not keep filter scope: %s", reply)
+	}
+	confirm := regexp.MustCompile(`module_bulk_confirm:[^" ]+`).FindString(reply)
+	click(confirm)
+	if st.IsModuleEnabled(t.Context(), "g", "tickets") || !st.IsModuleEnabled(t.Context(), "g", "party") {
+		t.Fatal("filtered bulk transition changed the wrong groups")
 	}
 }
 
