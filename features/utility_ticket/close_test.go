@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"personal-discord-bot/internal/config"
@@ -22,6 +23,7 @@ import (
 type ticketDiscord struct {
 	newMessage, edited                      bool
 	failRead, failSend, failDelete, blockDM bool
+	loseArchiveResponse, failArchiveHistory bool
 	sends, deletes                          atomic.Int32
 	barrier                                 chan struct{}
 	archiveACL, changedArchiveACL           string
@@ -30,6 +32,7 @@ type ticketDiscord struct {
 	uploadTargets                           []string
 	archiveContent                          string
 	archiveNonce                            string
+	archiveTimestamp                        string
 	roomMissingAfterDelete                  bool
 	revokeSupportAfterRead                  bool
 	supportRevoked                          bool
@@ -107,10 +110,17 @@ func (d *ticketDiscord) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		return response(200, `{"id":"dm"}`)
 	case tktArchiveHistory(r, path):
+		if d.failArchiveHistory {
+			return response(503, `{}`)
+		}
 		if d.archiveContent == "" {
 			return response(200, `[]`)
 		}
-		return response(200, fmt.Sprintf(`[{"id":"receipt","content":%q,"author":{"id":"bot"},"attachments":[{"filename":"ticket-0001-001.html"}]}]`, d.archiveContent))
+		timestamp := d.archiveTimestamp
+		if timestamp == "" {
+			timestamp = time.Now().UTC().Format(time.RFC3339)
+		}
+		return response(200, fmt.Sprintf(`[{"id":"receipt","content":%q,"timestamp":%q,"author":{"id":"bot"},"attachments":[{"filename":"ticket-0001-001.html"}]}]`, d.archiveContent, timestamp))
 	case r.Method == "POST" && strings.HasSuffix(path, "/messages"):
 		d.uploadTargets = append(d.uploadTargets, path)
 		d.sends.Add(1)
@@ -135,6 +145,10 @@ func (d *ticketDiscord) RoundTrip(r *http.Request) (*http.Response, error) {
 				return nil, fmt.Errorf("missing archive nonce: %v", err)
 			}
 			d.archiveContent, d.archiveNonce = data.Content, data.Nonce
+			if d.loseArchiveResponse {
+				d.loseArchiveResponse = false
+				return nil, errors.New("connection closed after Discord accepted message")
+			}
 		}
 		return response(200, `{"id":"receipt"}`)
 	default:
@@ -634,6 +648,65 @@ func TestLostArchiveReceiptIsRecoveredWithoutUploadingAgain(t *testing.T) {
 	}
 	if err := h.closeTicket(ctx, s, req, false); err != nil || d.sends.Load() != 1 {
 		t.Fatalf("failed to reconcile accepted upload: sends=%d, %v", d.sends.Load(), err)
+	}
+}
+
+func TestLostDiscordResponseIsReconciledFromDiscordHistory(t *testing.T) {
+	d := &ticketDiscord{loseArchiveResponse: true}
+	h, s, _ := ticketFixture(t, d)
+	req := closeRequest{"g", "c", "owner", "reason"}
+	if err := h.closeTicket(t.Context(), s, req, false); err == nil {
+		t.Fatal("expected lost HTTP response")
+	}
+	if err := h.closeTicket(t.Context(), s, req, false); err != nil || d.sends.Load() != 1 {
+		t.Fatalf("accepted upload was not reconciled: sends=%d err=%v", d.sends.Load(), err)
+	}
+}
+
+func TestUnverifiableLostDiscordResponseStopsWithoutRetry(t *testing.T) {
+	d := &ticketDiscord{loseArchiveResponse: true, failArchiveHistory: true}
+	h, s, _ := ticketFixture(t, d)
+	req := closeRequest{"g", "c", "owner", "reason"}
+	if err := h.closeTicket(t.Context(), s, req, false); err == nil {
+		t.Fatal("expected lost HTTP response")
+	}
+	if err := h.closeTicket(t.Context(), s, req, false); err == nil || d.sends.Load() != 1 {
+		t.Fatalf("unverifiable upload should stop after one attempt: sends=%d err=%v", d.sends.Load(), err)
+	}
+}
+
+func TestStaleArchiveHistoryDoesNotConfirmLostUpload(t *testing.T) {
+	d := &ticketDiscord{loseArchiveResponse: true, archiveTimestamp: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)}
+	h, s, _ := ticketFixture(t, d)
+	req := closeRequest{"g", "c", "owner", "reason"}
+	if err := h.closeTicket(t.Context(), s, req, false); err == nil {
+		t.Fatal("expected lost HTTP response")
+	}
+	if err := h.closeTicket(t.Context(), s, req, false); err != nil || d.sends.Load() != 2 {
+		t.Fatalf("stale history was treated as delivery evidence: sends=%d err=%v", d.sends.Load(), err)
+	}
+}
+
+func TestArchiveCheckpointRequiresMatchingReceiptsForEveryDeliveredPart(t *testing.T) {
+	d := &ticketDiscord{}
+	h, _, _ := ticketFixture(t, d)
+	ctx := t.Context()
+	ticket := &storage.TicketInfo{ChannelID: "c"}
+	parts := [][]byte{[]byte("part one"), []byte("part two")}
+	revision := "v2:" + strings.Repeat("a", 64) + ":partial:" + strings.Repeat("b", 64)
+
+	if ok, err := h.archivePartsReceipted(ctx, ticket, "log", revision, parts, 1); err != nil || ok {
+		t.Fatalf("missing receipt accepted: ok=%t err=%v", ok, err)
+	}
+	key := archiveDeliveryKey(ticket.ChannelID, "log", revision, 0)
+	if _, err := h.Store.SQL().ExecContext(ctx, `INSERT INTO ticket_archive_deliveries(channel_id,delivery_key,started_at,message_id) VALUES(?,?,?,?)`, ticket.ChannelID, key, 1, "message-1"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := h.archivePartsReceipted(ctx, ticket, "log", revision, parts, 1); err != nil || !ok {
+		t.Fatalf("matching receipt rejected: ok=%t err=%v", ok, err)
+	}
+	if ok, err := h.archivePartsReceipted(ctx, ticket, "different-log", revision, parts, 1); err != nil || ok {
+		t.Fatalf("receipt for another destination accepted: ok=%t err=%v", ok, err)
 	}
 }
 

@@ -21,8 +21,7 @@ func (h *handler) sendArchivePart(ctx context.Context, s *discordgo.Session, tic
 			return errors.New("DM archive restricted by owner")
 		}
 	}
-	hash := sha256.Sum256(fmt.Appendf(nil, "%s:%s:%s:%d", ticket.ChannelID, target, revision, part))
-	key := fmt.Sprintf("%x", hash[:12])
+	key := archiveDeliveryKey(ticket.ChannelID, target, revision, part)
 	content := fmt.Sprintf("ประวัติ Ticket #%04d (%d/%d) · `%s`", ticket.TicketNum, part+1, len(parts), key)
 	filename := fmt.Sprintf("ticket-%04d-%03d.html", ticket.TicketNum, part+1)
 	db := h.Store.SQL()
@@ -78,6 +77,31 @@ func (h *handler) sendArchivePart(ctx context.Context, s *discordgo.Session, tic
 	return nil
 }
 
+func archiveDeliveryKey(ticket, target, revision string, part int) string {
+	hash := sha256.Sum256(fmt.Appendf(nil, "%s:%s:%s:%d", ticket, target, revision, part))
+	return fmt.Sprintf("%x", hash[:12])
+}
+
+// archivePartsReceipted checks the durable receipts represented by a checkpoint.
+// The delivery key binds each receipt to this ticket, destination, revision, and part.
+func (h *handler) archivePartsReceipted(ctx context.Context, ticket *storage.TicketInfo, target, revision string, parts [][]byte, sent int) (bool, error) {
+	if ticket == nil || sent < 0 || sent > len(parts) {
+		return false, nil
+	}
+	for part := 0; part < sent; part++ {
+		var started int64
+		var messageID string
+		err := h.Store.SQL().QueryRowContext(ctx, `SELECT started_at,message_id FROM ticket_archive_deliveries WHERE channel_id=? AND delivery_key=?`, ticket.ChannelID, archiveDeliveryKey(ticket.ChannelID, target, revision, part)).Scan(&started, &messageID)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && (started <= 0 || messageID == "")) {
+			return false, nil
+		}
+		if err != nil {
+			return false, errors.New("read archive delivery receipts")
+		}
+	}
+	return true, nil
+}
+
 func (h *handler) findDeliveredPart(ctx context.Context, s *discordgo.Session, target, content, filename string, started int64) (string, error) {
 	if h.BotID == "" {
 		return "", errors.New("archive delivery identity unknown")
@@ -90,6 +114,12 @@ func (h *handler) findDeliveredPart(ctx context.Context, s *discordgo.Session, t
 		}
 		for _, m := range messages {
 			if m == nil || m.ID == "" || m.Author == nil || m.Author.ID != h.BotID || m.Content != content {
+				continue
+			}
+			if m.Timestamp.IsZero() {
+				return "", errors.New("archive delivery timestamp unknown")
+			}
+			if m.Timestamp.Unix() < started-5 {
 				continue
 			}
 			for _, file := range m.Attachments {

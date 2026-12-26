@@ -309,6 +309,15 @@ func (h *handler) closeTicket(ctx context.Context, s *discordgo.Session, req clo
 		if checkpoint.parts != 0 && checkpoint.parts != len(parts) {
 			return errArchiveConflict
 		}
+		if checkpoint.sent > 0 {
+			receiptsMatch, receiptErr := h.archivePartsReceipted(ctx, t, target, partial, parts, checkpoint.sent)
+			if receiptErr != nil {
+				return receiptErr
+			}
+			if !receiptsMatch {
+				return errArchiveConflict
+			}
+		}
 		for i := checkpoint.sent; !checkpoint.archived && i < len(parts); i++ {
 			if !h.liveTicketCloser(ctx, s, t, req.closer, t.Status == "closed") {
 				return errTicketCloserRevoked
