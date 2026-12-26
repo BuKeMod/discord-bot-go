@@ -2,10 +2,12 @@ package dashboard
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -87,8 +89,10 @@ func TestOwnerRestrictionRequiresOwnerAndCSRFAndAppliesToGuildSettings(t *testin
 	store.ConfigureGuilds([]string{guildA, guildB}, nil, nil)
 	t.Cleanup(func() { _ = store.Close() })
 	s.store = store
-	if err := store.SetModuleEnabled(context.Background(), guildA, "moderation", true); err != nil {
-		t.Fatal(err)
+	for _, guild := range []string{guildA, guildB} {
+		if err := store.SetModuleEnabled(context.Background(), guild, "moderation", true); err != nil {
+			t.Fatal(err)
+		}
 	}
 	registry, err := feature.New(admin_module.New(feature.Dependencies{Store: s.store}), feature.Module{Name: "moderation_fixture", Group: "moderation"}, feature.Module{Name: "party", Group: "party"})
 	if err != nil {
@@ -103,32 +107,76 @@ func TestOwnerRestrictionRequiresOwnerAndCSRFAndAppliesToGuildSettings(t *testin
 		t.Fatalf("bad csrf: %d", w.Code)
 	}
 	post.Set("csrf", "csrf")
+	values := url.Values{"csrf": {"csrf"}, "module": {"moderation"}, "enabled": {"false"}, "confirm": {"yes"}, "version": {"0"}}
+	discord, err := discordgo.New("Bot fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply string
+	discord.Client.Transport = roundTrip(func(r *http.Request) (int, string) {
+		body, _ := io.ReadAll(r.Body)
+		reply = string(body)
+		return http.StatusNoContent, ""
+	})
+	member := &discordgo.Member{User: &discordgo.User{ID: userID}, Permissions: discordgo.PermissionAdministrator}
+	selectConfirmation := func() string {
+		t.Helper()
+		ctx, view := feature.ContextWithResponse(context.Background())
+		command := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{GuildID: guildA, Member: member, Type: discordgo.InteractionApplicationCommand, Data: discordgo.ApplicationCommandInteractionData{Name: "module"}}}
+		if _, err := registry.Execute(ctx, discord, command); err != nil {
+			t.Fatalf("render module panel: %v", err)
+		}
+		var selectID string
+		for _, row := range view.Components {
+			if actions, ok := row.(discordgo.ActionsRow); ok {
+				for _, component := range actions.Components {
+					if menu, ok := component.(discordgo.SelectMenu); ok {
+						selectID = menu.CustomID
+					}
+				}
+			}
+		}
+		if selectID == "" {
+			t.Fatal("rendered module selection missing")
+		}
+		selection := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{ID: "select", Token: "fixture", GuildID: guildA, Member: member, Type: discordgo.InteractionMessageComponent, Data: discordgo.MessageComponentInteractionData{CustomID: selectID, Values: []string{"moderation"}}}}
+		if err := registry.ExecuteComponent(context.Background(), discord, selection); err != nil {
+			t.Fatalf("select rendered module: %v", err)
+		}
+		confirm := regexp.MustCompile(`module_set:off:[a-f0-9:]+`).FindString(reply)
+		if confirm == "" {
+			t.Fatalf("rendered selection did not produce current confirmation: %s", reply)
+		}
+		return confirm
+	}
+	clickConfirmation := func(id string) {
+		t.Helper()
+		i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{ID: "confirm", Token: "fixture", GuildID: guildA, Member: member, Type: discordgo.InteractionMessageComponent, Data: discordgo.MessageComponentInteractionData{CustomID: id}}}
+		if err := registry.ExecuteComponent(context.Background(), discord, i); err != nil {
+			t.Fatalf("Discord module control: %v", err)
+		}
+	}
+	enabled := func(guild string) int {
+		t.Helper()
+		var value int
+		if err := s.store.SQL().QueryRow("SELECT enabled FROM guild_modules WHERE guild=? AND module=?", guild, "moderation").Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	staleConfirmation := selectConfirmation()
 	if w := request(s, "POST", "/owner", post, true); w.Code != http.StatusSeeOther {
 		t.Fatalf("restriction save: %d %s", w.Code, w.Body)
 	}
 	if s.store.GroupAllowed(guildA, "moderation") || !s.store.GroupAllowed(guildB, "moderation") {
 		t.Fatal("restriction did not apply to Guild A only")
 	}
-	values := url.Values{"csrf": {"csrf"}, "module": {"moderation"}, "enabled": {"false"}, "confirm": {"yes"}, "version": {"0"}}
 	if w := request(s, "POST", "/guild/"+guildA+"/modules", values, true); w.Code != http.StatusBadRequest {
 		t.Fatalf("conflicting dashboard setting: %d %s", w.Code, w.Body)
 	}
-	discord, err := discordgo.New("Bot fixture")
-	if err != nil {
-		t.Fatal(err)
-	}
-	discord.Client.Transport = roundTrip(func(*http.Request) (int, string) { return http.StatusNoContent, "" })
-	interaction := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
-		ID: "1", Token: "fixture", Type: discordgo.InteractionMessageComponent, GuildID: guildA,
-		Member: &discordgo.Member{Permissions: discordgo.PermissionAdministrator},
-		Data:   discordgo.MessageComponentInteractionData{CustomID: "module_set:off:moderation"},
-	}}
-	if err := registry.ExecuteComponent(context.Background(), discord, interaction); err != nil {
-		t.Fatalf("Discord module control: %v", err)
-	}
-	var configured int
-	if err := s.store.SQL().QueryRow("SELECT enabled FROM guild_modules WHERE guild=? AND module=?", guildA, "moderation").Scan(&configured); err != nil || configured != 1 {
-		t.Fatalf("Discord changed restricted group: enabled=%d err=%v", configured, err)
+	clickConfirmation(staleConfirmation)
+	if enabled(guildA) != 1 || enabled(guildB) != 1 || s.store.GroupAllowed(guildA, "moderation") || !s.store.GroupAllowed(guildB, "moderation") {
+		t.Fatal("Guild A restriction did not block the rendered Discord confirmation without changing Guild B")
 	}
 	post.Set("restricted", "false")
 	if w := request(s, "POST", "/owner", post, true); w.Code != http.StatusSeeOther {
@@ -136,6 +184,10 @@ func TestOwnerRestrictionRequiresOwnerAndCSRFAndAppliesToGuildSettings(t *testin
 	}
 	if !s.store.GroupAllowed(guildA, "moderation") {
 		t.Fatal("unrestriction did not apply immediately")
+	}
+	clickConfirmation(selectConfirmation())
+	if enabled(guildA) != 0 || enabled(guildB) != 1 {
+		t.Fatalf("valid rendered confirmation after release changed unexpected state: Guild A=%d Guild B=%d", enabled(guildA), enabled(guildB))
 	}
 }
 

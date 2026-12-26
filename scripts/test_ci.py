@@ -1,6 +1,8 @@
 """Simulate the release gates in ci.yml. Requires Python 3.9+ and PyYAML."""
 
 from graphlib import TopologicalSorter
+from hashlib import sha256
+import os
 from pathlib import Path
 from shutil import which
 import subprocess
@@ -103,6 +105,58 @@ class ReleaseGates(unittest.TestCase):
                 result = simulate(event, ref)
                 self.assertEqual(result["attest"], expected)
                 self.assertEqual(result["draft"], expected)
+
+    def test_draft_requires_verified_packages_and_unchanged_tag(self):
+        script = next(step["run"] for step in jobs["draft"]["steps"]
+                      if step.get("name") == "Draft release for owner review")
+        fake_github = r"""
+gh() {
+  printf '%s\n' "$*" >> github-calls
+  case "$1 $2" in
+    'attestation verify') [[ "$FIXTURE_MODE" != bad-attestation ]] ;;
+    'api repos/example/bot/commits/refs/tags/v1.2.3')
+      if [[ "$FIXTURE_MODE" == moved-tag ]]; then
+        printf '%s\n' different-commit
+      else
+        printf '%s\n' "$SOURCE_COMMIT"
+      fi ;;
+    'release create') return 0 ;;
+    *) return 2 ;;
+  esac
+}
+"""
+        for mode, expected_calls in (
+            ("verified", ("attestation", "attestation", "api", "release")),
+            ("bad-checksum", ()),
+            ("bad-attestation", ("attestation",)),
+            ("moved-tag", ("attestation", "attestation", "api")),
+        ):
+            with self.subTest(mode=mode), TemporaryDirectory() as directory:
+                root = Path(directory)
+                packages = root / "packages"
+                packages.mkdir()
+                payload = b"release fixture\n"
+                (packages / "archive.zip").write_bytes(
+                    b"corrupted" if mode == "bad-checksum" else payload)
+                (packages / "SHA256SUMS").write_bytes(
+                    f"{sha256(payload).hexdigest()}  archive.zip\n".encode("ascii"))
+                env = dict(os.environ, LC_ALL="C", FIXTURE_MODE=mode, GITHUB_REPOSITORY="example/bot",
+                           GITHUB_REF="refs/tags/v1.2.3", VERSION="v1.2.3",
+                           SOURCE_COMMIT="reviewed-commit")
+                result = subprocess.run([which("bash"), "-e", "-c", fake_github + script],
+                                        cwd=directory, env=env, capture_output=True)
+                self.assertEqual(result.returncode == 0, mode == "verified", result.stderr)
+                call_log = root / "github-calls"
+                calls = call_log.read_text().splitlines() if call_log.exists() else []
+                self.assertEqual(tuple(call.split()[0] for call in calls), expected_calls)
+                if mode == "verified":
+                    for artifact, call in zip(("SHA256SUMS", "archive.zip"), calls):
+                        self.assertIn(f"attestation verify packages/{artifact}", call)
+                        self.assertIn("--signer-workflow example/bot/.github/workflows/ci.yml", call)
+                        self.assertIn("--source-ref refs/tags/v1.2.3", call)
+                        self.assertIn("--source-digest reviewed-commit", call)
+                        self.assertIn("--deny-self-hosted-runners", call)
+                    self.assertIn("--verify-tag --draft", calls[-1])
 
 
 if __name__ == "__main__":
