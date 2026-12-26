@@ -260,6 +260,9 @@ func (h *handler) executeCommand(ctx context.Context, s *discordgo.Session, i *d
 
 func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) (bool, error) {
 	customID := i.MessageComponentData().CustomID
+	if channel, ok := strings.CutPrefix(customID, "ticket_recovery_review:"); ok {
+		return true, h.reviewRecoveryIncident(ctx, s, i, channel)
+	}
 	if token, ok := strings.CutPrefix(customID, "ticket_rebuild_confirm:"); ok {
 		if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseDeferredMessageUpdate}); err != nil {
 			return true, err

@@ -3,8 +3,24 @@ package schema
 const ID = "ticket"
 
 func Steps() []string {
-	return []string{v1, v2}
+	return []string{v1, v2, v3}
 }
+
+// v3 stores one durable Admin Log incident for each ticket recovery lifecycle.
+const v3 = `
+CREATE TABLE ticket_recovery_incidents (
+ channel_id TEXT PRIMARY KEY REFERENCES tickets(channel_id),
+ guild TEXT NOT NULL,
+ status TEXT NOT NULL CHECK(status IN ('review','recovering','resolved')),
+ admin_channel_id TEXT NOT NULL DEFAULT '',
+ message_id TEXT NOT NULL DEFAULT '',
+ notification_pending INTEGER NOT NULL DEFAULT 1,
+ notification_attempts INTEGER NOT NULL DEFAULT 0,
+ create_uncertain INTEGER NOT NULL DEFAULT 0,
+ created_at INTEGER NOT NULL,
+ updated_at INTEGER NOT NULL
+);
+CREATE INDEX idx_ticket_recovery_pending ON ticket_recovery_incidents(notification_pending, updated_at);`
 
 // v2 replaces the two legacy ticket mode toggles with a single stored choice.
 // Retain all owner denials before removing those guild toggle rows.

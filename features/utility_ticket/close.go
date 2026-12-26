@@ -52,6 +52,7 @@ func (h *handler) start(ctx context.Context, s *discordgo.Session) error {
 		if err := h.reconcileDeletedTickets(ctx, s); err != nil && ctx.Err() == nil {
 			slog.Warn("ticket deletion reconciliation pending")
 		}
+		h.reconcileAdminLog(ctx, s)
 		for _, j := range jobs {
 			if ctx.Err() != nil {
 				return
@@ -288,10 +289,13 @@ func (h *handler) queueCloseReserved(s *discordgo.Session, req closeRequest, int
 		defer release()
 		ctx, cancel := context.WithTimeout(h.lifecycle, 3*time.Minute)
 		defer cancel()
+		if req.rebuild {
+			h.adminLog(ctx, s, guild, channel, adminLogRecoveryStarted)
+		}
 		err := h.closeTicket(ctx, s, req, interaction == nil)
 		if err != nil {
 			// Discord errors may include private request/response bodies.
-			if errors.Is(err, errArchiveConflict) {
+			if errors.Is(err, errArchiveConflict) || req.rebuild {
 				h.recordArchiveReview(h.lifecycle, s, guild, channel)
 			} else {
 				slog.Error("ticket close incomplete", "guild", guild, "ticket", channel, "step", err.Error())
@@ -488,6 +492,9 @@ func (h *handler) closeTicket(ctx context.Context, s *discordgo.Session, req clo
 	}
 	if err := h.markClosed(ctx, channel); err != nil {
 		return err
+	}
+	if incident, err := h.Store.TicketRecoveryIncident(ctx, channel); err == nil && incident != nil {
+		h.adminLog(ctx, s, guild, channel, adminLogRecoveryCompleted)
 	}
 	h.lifecycleLog(ctx, s, guild, fmt.Sprintf("Ticket #%04d closed · channel %s", t.TicketNum, channel))
 	return nil
