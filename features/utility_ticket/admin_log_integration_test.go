@@ -47,7 +47,7 @@ func TestArchiveConflictNotifiesOnlyVerifiedAdminLog(t *testing.T) {
 				body, _ := io.ReadAll(res.Body)
 				return res.StatusCode, string(body)
 			})
-			if !h.queueClose(s, closeRequest{"g", "c", "u", secret}, nil) {
+			if !h.queueClose(s, closeRequest{guild: "g", channel: "c", closer: "u", reason: secret}, nil) {
 				t.Fatal("could not queue archive recovery")
 			}
 			h.workers.Wait()

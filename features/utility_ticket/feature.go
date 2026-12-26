@@ -21,6 +21,7 @@ type handler struct {
 	configuring            sync.Map
 	workers                sync.WaitGroup
 	noArchiveConfirmations sync.Map
+	rebuildConfirmations   sync.Map
 	lifecycle              context.Context
 	archiveSlotsOnce       sync.Once
 	archiveSlots           chan struct{}
@@ -29,6 +30,13 @@ type handler struct {
 type noArchiveConfirmation struct {
 	guild, channel, actor string
 	expires               time.Time
+}
+
+type rebuildConfirmation struct {
+	guild, channel, actor         string
+	checkpoint                    archiveCheckpoint
+	revision, latest, destination string
+	expires                       time.Time
 }
 
 func (h *handler) issueNoArchiveConfirmation(i *discordgo.InteractionCreate) string {
@@ -252,6 +260,18 @@ func (h *handler) executeCommand(ctx context.Context, s *discordgo.Session, i *d
 
 func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) (bool, error) {
 	customID := i.MessageComponentData().CustomID
+	if token, ok := strings.CutPrefix(customID, "ticket_rebuild_confirm:"); ok {
+		if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseDeferredMessageUpdate}); err != nil {
+			return true, err
+		}
+		err := h.confirmArchiveRebuild(ctx, s, i, token)
+		message := "กำลังสร้างประวัติชุดใหม่ ระบบจะเก็บห้องและไฟล์เดิมไว้"
+		if err != nil {
+			message = "ยืนยันสร้างประวัติใหม่ไม่ได้ กรุณาตรวจสถานะ Ticket และเริ่มตรวจใหม่"
+		}
+		_, editErr := s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Content: &message, Components: &[]discordgo.MessageComponent{}, Embeds: &[]*discordgo.MessageEmbed{}})
+		return true, editErr
+	}
 	if token, ok := strings.CutPrefix(customID, "ticket_close_no_archive:"); ok {
 		if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseDeferredMessageUpdate}); err != nil {
 			return true, err

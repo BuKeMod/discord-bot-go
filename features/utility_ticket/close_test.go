@@ -163,7 +163,7 @@ func tktArchiveHistory(r *http.Request, path string) bool {
 func TestAgeRestrictedTicketIsNotExported(t *testing.T) {
 	d := &ticketDiscord{ageRestricted: true}
 	h, s, _ := ticketFixture(t, d)
-	err := h.closeTicket(t.Context(), s, closeRequest{"g", "c", "u", "reason"}, false)
+	err := h.closeTicket(t.Context(), s, closeRequest{guild: "g", channel: "c", closer: "u", reason: "reason"}, false)
 	if err == nil || d.sends.Load() != 0 || d.deletes.Load() != 0 {
 		t.Fatalf("expected age-restricted room retained without export: %v", err)
 	}
@@ -210,7 +210,7 @@ func TestTranscriptDeliveryUsesOnlyAuthorizedAudience(t *testing.T) {
 			if err := h.Store.SetLogChannel(t.Context(), "g", tc.kind, "log"); err != nil {
 				t.Fatal(err)
 			}
-			err := h.closeTicket(t.Context(), s, closeRequest{"g", "c", "u", "reason"}, false)
+			err := h.closeTicket(t.Context(), s, closeRequest{guild: "g", channel: "c", closer: "u", reason: "reason"}, false)
 			if tc.fail {
 				if err == nil || d.deletes.Load() != 0 || len(d.uploadTargets) != 0 {
 					t.Fatalf("expected retained room without transcript upload: %v, %v", err, d.uploadTargets)
@@ -289,7 +289,7 @@ func TestRequiredArchiveWithoutDestinationRetainsTicket(t *testing.T) {
 	if err := h.Store.SaveTicketConfig(t.Context(), "g", cfg); err != nil {
 		t.Fatal(err)
 	}
-	err := h.closeTicket(t.Context(), s, closeRequest{"g", "c", "u", "secret reason"}, false)
+	err := h.closeTicket(t.Context(), s, closeRequest{guild: "g", channel: "c", closer: "u", reason: "secret reason"}, false)
 	ticket, readErr := h.Store.GetTicket(t.Context(), "c")
 	if err == nil || readErr != nil || ticket.Status != "open" || d.deletes.Load() != 0 || len(d.uploadTargets) != 0 {
 		t.Fatalf("ticket not retained: ticket=%+v close=%v read=%v", ticket, err, readErr)
@@ -307,7 +307,7 @@ func TestGuildArchiveDoesNotCopyToOwnerByDefault(t *testing.T) {
 	if err := h.Store.SaveTicketConfig(t.Context(), "g", cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.closeTicket(t.Context(), s, closeRequest{"g", "c", "u", "reason"}, false); err != nil {
+	if err := h.closeTicket(t.Context(), s, closeRequest{guild: "g", channel: "c", closer: "u", reason: "reason"}, false); err != nil {
 		t.Fatal(err)
 	}
 	if len(d.uploadTargets) != 1 || !strings.HasSuffix(d.uploadTargets[0], "/channels/log/messages") {
@@ -329,7 +329,7 @@ func TestRestrictedOwnerCopyDoesNotBlockChannelArchive(t *testing.T) {
 	if err := h.Store.SetGuildModuleRestriction(t.Context(), "owner", "g", storage.TicketArchiveDMRestriction, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.closeTicket(t.Context(), s, closeRequest{"g", "c", "u", "reason"}, false); err != nil {
+	if err := h.closeTicket(t.Context(), s, closeRequest{guild: "g", channel: "c", closer: "u", reason: "reason"}, false); err != nil {
 		t.Fatal(err)
 	}
 	if len(d.uploadTargets) != 1 || !strings.HasSuffix(d.uploadTargets[0], "/channels/log/messages") {
@@ -341,7 +341,7 @@ func TestCloseKeepsChannelOnFailure(t *testing.T) {
 	t.Run("message arrived during delivery", func(t *testing.T) {
 		d := &ticketDiscord{newMessage: true}
 		h, s, _ := ticketFixture(t, d)
-		err := h.closeTicket(t.Context(), s, closeRequest{"g", "c", "u", "reason"}, false)
+		err := h.closeTicket(t.Context(), s, closeRequest{guild: "g", channel: "c", closer: "u", reason: "reason"}, false)
 		if err == nil || d.deletes.Load() != 0 || d.sends.Load() != 1 {
 			t.Fatalf("expected archive without delete: %v", err)
 		}
@@ -349,7 +349,7 @@ func TestCloseKeepsChannelOnFailure(t *testing.T) {
 	for name, d := range map[string]*ticketDiscord{"read": {failRead: true}, "send": {failSend: true}, "DM unavailable": {blockDM: true}} {
 		t.Run(name, func(t *testing.T) {
 			h, s, _ := ticketFixture(t, d)
-			if err := h.closeTicket(t.Context(), s, closeRequest{"g", "c", "u", "reason"}, false); err == nil {
+			if err := h.closeTicket(t.Context(), s, closeRequest{guild: "g", channel: "c", closer: "u", reason: "reason"}, false); err == nil {
 				t.Fatal("expected failure")
 			}
 			ticket, err := h.Store.GetTicket(t.Context(), "c")
@@ -372,7 +372,7 @@ func TestRestartResumesAfterSuccessfulArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	blockClosedStatus(t, h)
-	if err := h.closeTicket(t.Context(), s, closeRequest{"g", "c", "u", "reason"}, false); err == nil || d.deletes.Load() != 0 {
+	if err := h.closeTicket(t.Context(), s, closeRequest{guild: "g", channel: "c", closer: "u", reason: "reason"}, false); err == nil || d.deletes.Load() != 0 {
 		t.Fatalf("expected recording closure to fail with the room retained, got %v", err)
 	}
 	if _, err := h.Store.SQL().Exec("DROP TRIGGER block_closed_status"); err != nil {
@@ -402,8 +402,8 @@ func TestConcurrentCloseOnlyArchivesOnce(t *testing.T) {
 	d := &ticketDiscord{barrier: make(chan struct{})}
 	h, s, _ := ticketFixture(t, d)
 	interaction := &discordgo.Interaction{}
-	first := h.queueClose(s, closeRequest{"g", "c", "u", "reason"}, interaction)
-	second := h.queueClose(s, closeRequest{"g", "c", "u", "reason"}, interaction)
+	first := h.queueClose(s, closeRequest{guild: "g", channel: "c", closer: "u", reason: "reason"}, interaction)
+	second := h.queueClose(s, closeRequest{guild: "g", channel: "c", closer: "u", reason: "reason"}, interaction)
 	close(d.barrier)
 	h.workers.Wait()
 	if !first || second || d.sends.Load() != 1 || d.deletes.Load() != 0 {
@@ -418,7 +418,7 @@ func TestConcurrentCloseOnlyArchivesOnce(t *testing.T) {
 func TestEditDuringDeliveryBlocksDeleteAndRecovery(t *testing.T) {
 	d := &ticketDiscord{edited: true}
 	h, s, _ := ticketFixture(t, d)
-	req := closeRequest{"g", "c", "u", "reason"}
+	req := closeRequest{guild: "g", channel: "c", closer: "u", reason: "reason"}
 	for _, recovery := range []bool{false, true} {
 		err := h.closeTicket(t.Context(), s, req, recovery)
 		if err == nil || d.deletes.Load() != 0 || d.sends.Load() != 1 {
@@ -436,7 +436,7 @@ func TestConflictingArchivePreservesRoomAndBlocksCloseRecoveryAndDelete(t *testi
 			d := &ticketDiscord{}
 			h, s, _ := ticketFixture(t, d)
 			ctx := t.Context()
-			req := closeRequest{"g", "c", "u", "reason"}
+			req := closeRequest{guild: "g", channel: "c", closer: "u", reason: "reason"}
 			blockClosedStatus(t, h)
 			if err := h.closeTicket(ctx, s, req, false); err == nil || d.sends.Load() != 1 {
 				t.Fatalf("fixture should fail after delivering the transcript: %v, sends=%d", err, d.sends.Load())
@@ -492,7 +492,7 @@ func TestArchiveDestinationChangesBlockClosureAndDeletion(t *testing.T) {
 			}
 			return res.StatusCode, string(body)
 		})
-		if err := h.closeTicket(t.Context(), s, closeRequest{"g", "c", "u", "reason"}, false); err == nil {
+		if err := h.closeTicket(t.Context(), s, closeRequest{guild: "g", channel: "c", closer: "u", reason: "reason"}, false); err == nil {
 			t.Fatal("closure used a destination that changed after delivery")
 		}
 		stored, err := h.Store.GetTicket(t.Context(), "c")
@@ -504,7 +504,7 @@ func TestArchiveDestinationChangesBlockClosureAndDeletion(t *testing.T) {
 		d := &ticketDiscord{}
 		h, s, _ := ticketFixture(t, d)
 		ctx := t.Context()
-		if err := h.closeTicket(ctx, s, closeRequest{"g", "c", "u", "reason"}, false); err != nil {
+		if err := h.closeTicket(ctx, s, closeRequest{guild: "g", channel: "c", closer: "u", reason: "reason"}, false); err != nil {
 			t.Fatal(err)
 		}
 		i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{GuildID: "g", ChannelID: "c", Member: &discordgo.Member{User: &discordgo.User{ID: "admin"}, Permissions: discordgo.PermissionAdministrator}}}
@@ -527,16 +527,38 @@ func TestManualRetryUsesCurrentCloserAndReason(t *testing.T) {
 	d := &ticketDiscord{}
 	h, s, _ := ticketFixture(t, d)
 	blockClosedStatus(t, h)
-	if err := h.closeTicket(t.Context(), s, closeRequest{"g", "c", "u", "first"}, false); err == nil {
+	if err := h.closeTicket(t.Context(), s, closeRequest{guild: "g", channel: "c", closer: "u", reason: "first"}, false); err == nil {
 		t.Fatal("expected failure recording closure")
 	}
-	if err := h.closeTicket(t.Context(), s, closeRequest{"g", "c", "v", "second"}, false); err == nil {
+	if err := h.closeTicket(t.Context(), s, closeRequest{guild: "g", channel: "c", closer: "v", reason: "second"}, false); err == nil {
 		t.Fatal("expected failure recording closure")
 	}
 	var closer, reason string
 	err := h.Store.SQL().QueryRowContext(t.Context(), "SELECT closer,reason FROM ticket_archives WHERE channel_id='c'").Scan(&closer, &reason)
 	if err != nil || closer != "v" || reason != "second" || d.sends.Load() != 2 {
 		t.Fatalf("closer=%s reason=%s err=%v", closer, reason, err)
+	}
+}
+
+func TestRebuildConfirmationIsOneUseAndScoped(t *testing.T) {
+	h, _, _ := ticketFixture(t, &ticketDiscord{})
+	i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{GuildID: "g", ChannelID: "c", Member: &discordgo.Member{User: &discordgo.User{ID: "admin"}, Permissions: discordgo.PermissionAdministrator}}}
+	token := h.issueRebuildConfirmation(i, archiveCheckpoint{}, "revision", "latest", "destination")
+	wrongActor := *i
+	wrongActor.Member = &discordgo.Member{User: &discordgo.User{ID: "other"}, Permissions: discordgo.PermissionAdministrator}
+	if err := h.confirmArchiveRebuild(t.Context(), nil, &wrongActor, token); err == nil {
+		t.Fatal("confirmation accepted another administrator")
+	}
+	if err := h.confirmArchiveRebuild(t.Context(), nil, i, token); err == nil {
+		t.Fatal("confirmation was reusable after a rejected actor")
+	}
+	token = h.issueRebuildConfirmation(i, archiveCheckpoint{}, "revision", "latest", "destination")
+	value, _ := h.rebuildConfirmations.Load(token)
+	pending := value.(rebuildConfirmation)
+	pending.expires = time.Now().Add(-time.Second)
+	h.rebuildConfirmations.Store(token, pending)
+	if err := h.confirmArchiveRebuild(t.Context(), nil, i, token); err == nil {
+		t.Fatal("expired confirmation was accepted")
 	}
 }
 
@@ -583,7 +605,7 @@ func TestSupportNeedsLiveMembershipAndTicketChannelAccess(t *testing.T) {
 		if err := h.Store.SetTicketConfig(ctx, "g", "", "support"); err != nil {
 			t.Fatal(err)
 		}
-		err := h.closeTicket(ctx, s, closeRequest{"g", "c", "agent", "reason"}, false)
+		err := h.closeTicket(ctx, s, closeRequest{guild: "g", channel: "c", closer: "agent", reason: "reason"}, false)
 		if revoke {
 			if !errors.Is(err, errTicketCloserRevoked) || d.sends.Load() != 0 {
 				t.Fatalf("revoked agent reached delivery: %v, %d", err, d.sends.Load())
@@ -613,7 +635,7 @@ func TestArchiveConcurrencyHasABound(t *testing.T) {
 func TestLegacyCheckpointCannotAuthorizeDeletion(t *testing.T) {
 	d := &ticketDiscord{}
 	h, s, _ := ticketFixture(t, d)
-	req := closeRequest{"g", "c", "u", "reason"}
+	req := closeRequest{guild: "g", channel: "c", closer: "u", reason: "reason"}
 	blockClosedStatus(t, h)
 	if err := h.closeTicket(t.Context(), s, req, false); err == nil {
 		t.Fatal("expected failure recording closure")
@@ -639,7 +661,7 @@ func TestLostArchiveReceiptIsRecoveredWithoutUploadingAgain(t *testing.T) {
 	if _, err := h.Store.SQL().Exec(`CREATE TRIGGER block_receipt BEFORE UPDATE ON ticket_archive_deliveries BEGIN SELECT RAISE(ABORT,'fixture'); END`); err != nil {
 		t.Fatal(err)
 	}
-	req := closeRequest{"g", "c", "owner", "reason"}
+	req := closeRequest{guild: "g", channel: "c", closer: "owner", reason: "reason"}
 	if err := h.closeTicket(ctx, s, req, false); err == nil || d.sends.Load() != 1 || d.archiveNonce == "" {
 		t.Fatalf("expected lost upload receipt: %v", err)
 	}
@@ -654,7 +676,7 @@ func TestLostArchiveReceiptIsRecoveredWithoutUploadingAgain(t *testing.T) {
 func TestLostDiscordResponseIsReconciledFromDiscordHistory(t *testing.T) {
 	d := &ticketDiscord{loseArchiveResponse: true}
 	h, s, _ := ticketFixture(t, d)
-	req := closeRequest{"g", "c", "owner", "reason"}
+	req := closeRequest{guild: "g", channel: "c", closer: "owner", reason: "reason"}
 	if err := h.closeTicket(t.Context(), s, req, false); err == nil {
 		t.Fatal("expected lost HTTP response")
 	}
@@ -666,7 +688,7 @@ func TestLostDiscordResponseIsReconciledFromDiscordHistory(t *testing.T) {
 func TestUnverifiableLostDiscordResponseStopsWithoutRetry(t *testing.T) {
 	d := &ticketDiscord{loseArchiveResponse: true, failArchiveHistory: true}
 	h, s, _ := ticketFixture(t, d)
-	req := closeRequest{"g", "c", "owner", "reason"}
+	req := closeRequest{guild: "g", channel: "c", closer: "owner", reason: "reason"}
 	if err := h.closeTicket(t.Context(), s, req, false); err == nil {
 		t.Fatal("expected lost HTTP response")
 	}
@@ -678,7 +700,7 @@ func TestUnverifiableLostDiscordResponseStopsWithoutRetry(t *testing.T) {
 func TestStaleArchiveHistoryDoesNotConfirmLostUpload(t *testing.T) {
 	d := &ticketDiscord{loseArchiveResponse: true, archiveTimestamp: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)}
 	h, s, _ := ticketFixture(t, d)
-	req := closeRequest{"g", "c", "owner", "reason"}
+	req := closeRequest{guild: "g", channel: "c", closer: "owner", reason: "reason"}
 	if err := h.closeTicket(t.Context(), s, req, false); err == nil {
 		t.Fatal("expected lost HTTP response")
 	}
@@ -722,7 +744,7 @@ func TestArchivedTicketDeletionRequiresFreshAdminConfirmation(t *testing.T) {
 	d := &ticketDiscord{}
 	h, s, _ := ticketFixture(t, d)
 	ctx := t.Context()
-	if err := h.closeTicket(ctx, s, closeRequest{"g", "c", "owner", "reason"}, false); err != nil || d.deletes.Load() != 0 {
+	if err := h.closeTicket(ctx, s, closeRequest{guild: "g", channel: "c", closer: "owner", reason: "reason"}, false); err != nil || d.deletes.Load() != 0 {
 		t.Fatalf("close must retain the room: %v", err)
 	}
 	i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{GuildID: "g", ChannelID: "c", Member: &discordgo.Member{User: &discordgo.User{ID: "admin"}, Permissions: discordgo.PermissionAdministrator}}}

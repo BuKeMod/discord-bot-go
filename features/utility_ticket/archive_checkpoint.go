@@ -36,6 +36,19 @@ func (h *handler) archiveCheckpoint(ctx context.Context, channel string) (archiv
 	return c, nil
 }
 
+// archiveCheckpointSnapshot preserves even inconsistent rows for stale-confirmation checks.
+func (h *handler) archiveCheckpointSnapshot(ctx context.Context, channel string) (archiveCheckpoint, error) {
+	var c archiveCheckpoint
+	err := h.Store.SQL().QueryRowContext(ctx, `SELECT digest,destination,latest_id,closer,reason,sent,parts,archived FROM ticket_archives WHERE channel_id=?`, channel).Scan(&c.digest, &c.destination, &c.latest, &c.closer, &c.reason, &c.sent, &c.parts, &c.archived)
+	if errors.Is(err, sql.ErrNoRows) {
+		return archiveCheckpoint{}, nil
+	}
+	if err != nil {
+		return archiveCheckpoint{}, errors.New("read archive checkpoint snapshot")
+	}
+	return c, nil
+}
+
 func (c archiveCheckpoint) consistentCounts() bool {
 	return c.parts > 0 && c.sent >= 0 && c.sent <= c.parts && c.archived == (c.sent == c.parts) && c.destination != ""
 }

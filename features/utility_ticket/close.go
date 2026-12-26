@@ -2,11 +2,14 @@ package utility_ticket
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
@@ -15,7 +18,11 @@ import (
 	"personal-discord-bot/internal/storage"
 )
 
-type closeRequest struct{ guild, channel, closer, reason string }
+type closeRequest struct {
+	guild, channel, closer, reason string
+	rebuild                        bool
+	rebuildID                      string
+}
 
 func (h *handler) start(ctx context.Context, s *discordgo.Session) error {
 	h.lifecycle = ctx
@@ -134,11 +141,7 @@ func (h *handler) startTicketClose(ctx context.Context, s *discordgo.Session, i 
 		if err != nil || i.Type != discordgo.InteractionApplicationCommand || !ticketAdministrator(i) {
 			return denial, err
 		}
-		// An administrator can refresh the transcript of a closed ticket before deleting it.
-		cfg, cfgErr := h.Store.GetTicketConfig(ctx, i.GuildID)
-		if _, err := h.archivedTicket(ctx, i); err != nil || cfgErr != nil || cfg.ArchivePolicy == "no_archive" {
-			return denial, nil
-		}
+		return h.reviewArchiveRebuild(ctx, s, i)
 	}
 	remove, issue := h.checkClose(ctx, s, i)
 	if issue != "" {
@@ -161,18 +164,118 @@ func (h *handler) startTicketClose(ctx context.Context, s *discordgo.Session, i 
 		}
 		return "นโยบายเปลี่ยนแล้ว กรุณากดปิดคำขอใหม่", nil
 	}
-	req := closeRequest{i.GuildID, i.ChannelID, i.Member.User.ID, reason}
+	req := closeRequest{guild: i.GuildID, channel: i.ChannelID, closer: i.Member.User.ID, reason: reason}
 	if !h.queueClose(s, req, i.Interaction) {
 		return "คำขอนี้กำลังปิดหรือระบบบันทึกประวัติกำลังทำงานเต็ม กรุณาลองอีกครั้ง", nil
 	}
 	return "กำลังบันทึกประวัติ ระบบจะเก็บห้องไว้หลังปิดคำขอ", nil
 }
 
+func (h *handler) reviewArchiveRebuild(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) (string, error) {
+	if !ticketAdministrator(i) || i.GuildID == "" || i.ChannelID == "" {
+		return "เฉพาะ Administrator เท่านั้น", nil
+	}
+	t, err := h.Store.GetTicket(ctx, i.ChannelID)
+	if err != nil || t == nil || t.Guild != i.GuildID || t.Status != "closed" {
+		return "ไม่พบ Ticket ที่ปิดแล้วในเซิร์ฟเวอร์นี้", nil
+	}
+	if _, busy := h.active.Load(i.ChannelID); busy {
+		return "Ticket กำลังทำงาน กรุณาลองใหม่ภายหลัง", nil
+	}
+	checkpoint, err := h.archiveCheckpointSnapshot(ctx, i.ChannelID)
+	if err != nil {
+		return "ตรวจสถานะประวัติไม่สำเร็จ", nil
+	}
+	messages, latest, err := readTranscript(ctx, s, i.ChannelID)
+	if err != nil {
+		return "อ่านประวัติ Ticket ไม่สำเร็จ ห้องเดิมยังอยู่", nil
+	}
+	target, _, err := h.destination(ctx, s, t)
+	if err != nil {
+		return "ตรวจปลายทางประวัติไม่สำเร็จ ห้องเดิมยังอยู่", nil
+	}
+	if checkpoint.archived && checkpoint.completeFor(transcriptDigest(messages), latest, target) {
+		return "ประวัติครบและตรงกับ Ticket ปัจจุบันแล้ว", nil
+	}
+	revision := transcriptDigest(messages)
+	if checkpoint.valid() && !checkpoint.archived && strings.HasPrefix(checkpoint.digest, revision+":partial:") && checkpoint.latest == latest && checkpoint.destination == target {
+		if !h.queueClose(s, closeRequest{guild: i.GuildID, channel: i.ChannelID, closer: i.Member.User.ID, reason: "resume"}, i.Interaction) {
+			return "Ticket กำลังทำงาน กรุณาลองใหม่ภายหลัง", nil
+		}
+		return fmt.Sprintf("กำลังส่งต่อชุดประวัติที่ค้างไว้ที่ %s", featureutil.ChannelLabel(target)), nil
+	}
+	token := h.issueRebuildConfirmation(i, checkpoint, transcriptDigest(messages), latest, target)
+	if token == "" {
+		return "สร้างคำยืนยันไม่ได้ กรุณาลองอีกครั้ง", nil
+	}
+	feature.SetComponents(ctx, []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{
+		discordgo.Button{CustomID: "ticket_rebuild_confirm:" + token, Label: "ยืนยันสร้างประวัติใหม่", Style: discordgo.DangerButton},
+		discordgo.Button{CustomID: "ticket_close_cancel", Label: "ยกเลิก", Style: discordgo.SecondaryButton},
+	}}})
+	return fmt.Sprintf("จะสร้างชุดประวัติใหม่ทั้งหมดที่ %s. ไฟล์ซ้ำอาจเกิดขึ้นได้ และไฟล์/ใบรับเดิมจะถูกเก็บไว้. คำยืนยันใช้ได้ 5 นาที.", featureutil.ChannelLabel(target)), nil
+}
+
+func (h *handler) issueRebuildConfirmation(i *discordgo.InteractionCreate, checkpoint archiveCheckpoint, revision, latest, destination string) string {
+	var nonce [12]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return ""
+	}
+	token := hex.EncodeToString(nonce[:])
+	h.rebuildConfirmations.Store(token, rebuildConfirmation{guild: i.GuildID, channel: i.ChannelID, actor: i.Member.User.ID, checkpoint: checkpoint, revision: revision, latest: latest, destination: destination, expires: time.Now().Add(5 * time.Minute)})
+	return token
+}
+
+func (h *handler) confirmArchiveRebuild(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate, token string) error {
+	value, ok := h.rebuildConfirmations.LoadAndDelete(token)
+	if !ok {
+		return errors.New("stale recovery confirmation")
+	}
+	p, ok := value.(rebuildConfirmation)
+	if !ok || time.Now().After(p.expires) || i.GuildID != p.guild || i.ChannelID != p.channel || i.Member == nil || i.Member.User == nil || i.Member.User.ID != p.actor || !ticketAdministrator(i) {
+		return errors.New("recovery confirmation denied")
+	}
+	if _, busy := h.active.LoadOrStore(i.ChannelID, true); busy {
+		return errors.New("close in progress")
+	}
+	reserved := true
+	defer func() {
+		if reserved {
+			h.active.Delete(i.ChannelID)
+		}
+	}()
+	t, err := h.Store.GetTicket(ctx, i.ChannelID)
+	if err != nil || t == nil || t.Guild != i.GuildID || t.Status != "closed" || !h.liveTicketCloser(ctx, s, t, p.actor, true) {
+		return errTicketCloserRevoked
+	}
+	checkpoint, err := h.archiveCheckpointSnapshot(ctx, i.ChannelID)
+	if err != nil || checkpoint != p.checkpoint {
+		return errors.New("stale archive checkpoint")
+	}
+	messages, latest, err := readTranscript(ctx, s, i.ChannelID)
+	if err != nil || transcriptDigest(messages) != p.revision || latest != p.latest {
+		return errors.New("stale transcript")
+	}
+	target, _, err := h.destination(ctx, s, t)
+	if err != nil || target != p.destination {
+		return errors.New("stale destination")
+	}
+	if !h.queueClose(s, closeRequest{guild: i.GuildID, channel: i.ChannelID, closer: p.actor, reason: "สร้างประวัติใหม่โดยผู้ดูแล", rebuild: true, rebuildID: token}, i.Interaction) {
+		return errors.New("close in progress")
+	}
+	reserved = false
+	return nil
+}
+
 func (h *handler) queueClose(s *discordgo.Session, req closeRequest, interaction *discordgo.Interaction) bool {
-	guild, channel := req.guild, req.channel
+	channel := req.channel
 	if _, busy := h.active.LoadOrStore(channel, true); busy {
 		return false
 	}
+	return h.queueCloseReserved(s, req, interaction)
+}
+
+func (h *handler) queueCloseReserved(s *discordgo.Session, req closeRequest, interaction *discordgo.Interaction) bool {
+	guild, channel := req.guild, req.channel
 	release := h.acquireArchiveSlot(h.lifecycle, interaction == nil)
 	if release == nil {
 		h.active.Delete(channel)
@@ -247,8 +350,11 @@ func (h *handler) closeTicket(ctx context.Context, s *discordgo.Session, req clo
 		return errors.New("lookup")
 	}
 	checkpoint, err := h.archiveCheckpoint(ctx, channel)
-	if err != nil && (recovering || !errors.Is(err, errLegacyArchiveRevision)) {
+	if err != nil && !req.rebuild && (recovering || !errors.Is(err, errLegacyArchiveRevision)) {
 		return err
+	}
+	if req.rebuild {
+		checkpoint = archiveCheckpoint{}
 	}
 	if recovering && !checkpoint.archived {
 		return errArchiveConflict
@@ -288,7 +394,11 @@ func (h *handler) closeTicket(ctx context.Context, s *discordgo.Session, req clo
 		return errArchiveConflict
 	}
 	if !recovering {
-		parts, err := splitTranscriptMessages(guild, channel, t.TicketNum, t.OwnerID, req.closer, req.reason, messages)
+		renderCloser, renderReason := req.closer, req.reason
+		if t.Status == "closed" && !req.rebuild && !checkpoint.archived && strings.HasPrefix(checkpoint.digest, current+":partial:") && checkpoint.destination == target && checkpoint.latest == newest {
+			renderCloser, renderReason = checkpoint.closer, checkpoint.reason
+		}
+		parts, err := splitTranscriptMessages(guild, channel, t.TicketNum, t.OwnerID, renderCloser, renderReason, messages)
 		if err != nil {
 			if errors.Is(err, errTranscriptLimit) {
 				return errTranscriptLimit
@@ -301,13 +411,22 @@ func (h *handler) closeTicket(ctx context.Context, s *discordgo.Session, req clo
 			hash.Write(part)
 		}
 		partial := fmt.Sprintf("%s:partial:%x", current, hash.Sum(nil))
+		if req.rebuild {
+			hash.Write([]byte(req.rebuildID))
+			partial = fmt.Sprintf("%s:partial:%x", current, hash.Sum(nil))
+		}
 		expected := partial
 		if checkpoint.archived {
 			expected = current
 		}
-		if expected != checkpoint.digest || target != checkpoint.destination || newest != checkpoint.latest || req.closer != checkpoint.closer || req.reason != checkpoint.reason {
+		resumePartial := strings.HasPrefix(checkpoint.digest, current+":partial:") && checkpoint.destination == target && newest == checkpoint.latest && renderCloser == checkpoint.closer && renderReason == checkpoint.reason && !req.rebuild
+		if resumePartial {
+			partial = checkpoint.digest
+			expected = partial
+		}
+		if expected != checkpoint.digest || target != checkpoint.destination || newest != checkpoint.latest || renderCloser != checkpoint.closer || renderReason != checkpoint.reason {
 			checkpoint = archiveCheckpoint{}
-			_, err = h.Store.SQL().ExecContext(ctx, `INSERT OR REPLACE INTO ticket_archives(channel_id,digest,destination,latest_id,closer,reason,parts) VALUES(?,?,?,?,?,?,?)`, channel, partial, target, newest, req.closer, req.reason, len(parts))
+			_, err = h.Store.SQL().ExecContext(ctx, `INSERT OR REPLACE INTO ticket_archives(channel_id,digest,destination,latest_id,closer,reason,parts) VALUES(?,?,?,?,?,?,?)`, channel, partial, target, newest, renderCloser, renderReason, len(parts))
 			if err != nil {
 				return errors.New("prepare checkpoint")
 			}
