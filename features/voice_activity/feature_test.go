@@ -113,11 +113,67 @@ func TestDisabledModuleFlushesAndClearsGuildSession(t *testing.T) {
 	event.GuildID = "g"
 	event.UserID = "u"
 	m.onVoiceStateUpdate(nil, event)
+	m.retryPending()
 	if got := storedSeconds(t, s, "g", "u"); got < 3 {
 		t.Fatalf("stored seconds after disable = %d, want at least 3", got)
 	}
 	if _, ok := m.active["g:u"]; ok {
 		t.Fatal("disabled guild session remained active")
+	}
+}
+
+func TestDisableDetachesBeforeBlockedWriteAndDoesNotFlushReopenedSession(t *testing.T) {
+	m, s := voiceModule(t)
+	if err := s.SetModuleEnabled(context.Background(), "g", "voice", true); err != nil {
+		t.Fatal(err)
+	}
+	s.SQL().SetMaxOpenConns(1)
+	blocker, err := s.SQL().Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback()
+	start := time.Now().Add(-20 * time.Second)
+	m.active["g:u"] = activeUser{guildID: "g", userID: "u", channelID: "old", joinedAt: start}
+
+	disabled := make(chan struct{})
+	go func() {
+		m.flushGuild("g")
+		close(disabled)
+	}()
+	select {
+	case <-disabled:
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("disable waited for the database write")
+	}
+	if _, ok := m.active["g:u"]; ok {
+		t.Fatal("disable did not detach the old session synchronously")
+	}
+
+	if err := blocker.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetModuleEnabled(context.Background(), "g", "voice", true); err != nil {
+		t.Fatal(err)
+	}
+	m.onVoiceStateUpdate(nil, &discordgo.VoiceStateUpdate{VoiceState: &discordgo.VoiceState{
+		GuildID: "g", UserID: "u", ChannelID: "new",
+	}})
+	newSession := m.active["g:u"]
+	if newSession.channelID != "new" || !newSession.joinedAt.After(start) {
+		t.Fatalf("reopened session was not admitted: %+v", newSession)
+	}
+	m.retryPending()
+	if got := storedSeconds(t, s, "g", "u"); got < 19 || got > 21 {
+		t.Fatalf("old session duration persisted as %d seconds, want 20 once", got)
+	}
+	persisted := storedSeconds(t, s, "g", "u")
+	m.retryPending()
+	if got := storedSeconds(t, s, "g", "u"); got != persisted {
+		t.Fatalf("retry changed old session total from %d to %d", persisted, got)
+	}
+	if got := m.active["g:u"]; got.channelID != "new" {
+		t.Fatalf("retry detached reopened session: %+v", got)
 	}
 }
 

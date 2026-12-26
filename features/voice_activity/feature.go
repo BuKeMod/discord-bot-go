@@ -35,11 +35,13 @@ func (u activeUser) uncounted(now time.Time) int64 {
 
 type module struct {
 	feature.Dependencies
-	mu      sync.Mutex
-	writeMu sync.Mutex
-	done    chan struct{}
-	active  map[string]activeUser // "guildID:userID" -> activeUser
-	pending map[string]pendingDuration
+	mu        sync.Mutex
+	pendingMu sync.Mutex
+	writeMu   sync.Mutex
+	done      chan struct{}
+	active    map[string]activeUser // "guildID:userID" -> activeUser
+	cutoffs   map[string]uint64
+	pending   map[string]pendingDuration
 }
 
 type pendingDuration struct {
@@ -51,6 +53,7 @@ func New(d feature.Dependencies) feature.Module {
 	m := &module{
 		Dependencies: d,
 		active:       make(map[string]activeUser),
+		cutoffs:      make(map[string]uint64),
 		pending:      make(map[string]pendingDuration),
 	}
 
@@ -129,21 +132,28 @@ func (m *module) onVoiceStateUpdate(s *discordgo.Session, e *discordgo.VoiceStat
 	if guildID == "" {
 		return
 	}
+	userID := e.UserID
+	newChannelID := e.ChannelID
+	key := guildID + ":" + userID
+	m.mu.Lock()
+	cutoff := m.cutoffs[guildID]
+	m.mu.Unlock()
 	now := time.Now()
 	enabled, err := m.Store.ModuleEnabled(context.Background(), guildID, "voice")
 	if err == nil && !enabled {
 		m.flushGuild(guildID)
 		return
 	}
-	userID := e.UserID
-	newChannelID := e.ChannelID
-
-	key := guildID + ":" + userID
-
+	var old activeUser
+	var hadOld bool
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	old, hadOld := m.active[key]
+	if m.cutoffs[guildID] != cutoff {
+		m.mu.Unlock()
+		return
+	}
+	old, hadOld = m.active[key]
 	if hadOld && old.channelID == newChannelID {
+		m.mu.Unlock()
 		return
 	}
 	// A move or disconnect ends the known interval even when SQLite cannot
@@ -153,6 +163,7 @@ func (m *module) onVoiceStateUpdate(s *discordgo.Session, e *discordgo.VoiceStat
 	} else {
 		delete(m.active, key)
 	}
+	m.mu.Unlock()
 	if hadOld {
 		_ = m.saveDuration(guildID, userID, old.uncounted(now), now.Unix())
 	}
@@ -160,7 +171,7 @@ func (m *module) onVoiceStateUpdate(s *discordgo.Session, e *discordgo.VoiceStat
 
 func (m *module) checkpointActive(now time.Time) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	var durations []pendingDuration
 	for key, session := range m.active {
 		seconds := session.uncounted(now)
 		if seconds <= 0 {
@@ -172,8 +183,12 @@ func (m *module) checkpointActive(now time.Time) {
 		session.countedAt = session.countedAt.Add(time.Duration(seconds) * time.Second)
 		// saveDuration holds unsuccessful deltas in pending. Move the boundary
 		// even on a write failure so retry or disconnect never counts it twice.
-		_ = m.saveDuration(session.guildID, session.userID, seconds, now.Unix())
+		durations = append(durations, pendingDuration{guildID: session.guildID, userID: session.userID, seconds: seconds, nowUnix: now.Unix()})
 		m.active[key] = session
+	}
+	m.mu.Unlock()
+	for _, duration := range durations {
+		_ = m.saveDuration(duration.guildID, duration.userID, duration.seconds, duration.nowUnix)
 	}
 }
 
@@ -184,12 +199,12 @@ func (m *module) syncVoiceState(ctx context.Context, s *discordgo.Session, now t
 	s.RLock()
 	ready := s.DataReady
 	s.RUnlock()
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if !ready {
 		// Rejoin from a newly observed state after a gateway outage. The last
 		// durable checkpoint still represents time we had already observed.
+		m.mu.Lock()
 		clear(m.active)
+		m.mu.Unlock()
 		return
 	}
 	s.State.RLock()
@@ -207,20 +222,28 @@ func (m *module) syncVoiceState(ctx context.Context, s *discordgo.Session, now t
 		}
 	}
 	s.State.RUnlock()
+	m.mu.Lock()
+	cutoffs := make(map[string]uint64, len(observedGuilds))
+	for guild := range observedGuilds {
+		cutoffs[guild] = m.cutoffs[guild]
+	}
+	m.mu.Unlock()
 	unknownPolicy := make(map[string]bool)
 	for guild := range observedGuilds {
 		enabled, err := m.Store.ModuleEnabled(ctx, guild, "voice")
 		observedGuilds[guild] = enabled
 		unknownPolicy[guild] = err != nil
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	seen := make(map[string]activeUser, len(observations))
 	for _, session := range observations {
-		if observedGuilds[session.guildID] {
+		if observedGuilds[session.guildID] && m.cutoffs[session.guildID] == cutoffs[session.guildID] {
 			seen[session.guildID+":"+session.userID] = session
 		}
 	}
 	for key, old := range m.active {
-		if current, ok := seen[key]; (!ok || current.channelID != old.channelID) && !unknownPolicy[old.guildID] {
+		if current, ok := seen[key]; (!ok || current.channelID != old.channelID) && !unknownPolicy[old.guildID] && m.cutoffs[old.guildID] == cutoffs[old.guildID] {
 			delete(m.active, key)
 		}
 	}
@@ -236,8 +259,7 @@ func (m *module) saveDuration(guildID, userID string, seconds, nowUnix int64) er
 		return nil
 	}
 	key := guildID + ":" + userID
-	m.writeMu.Lock()
-	defer m.writeMu.Unlock()
+	m.pendingMu.Lock()
 	if prior, ok := m.pending[key]; ok {
 		seconds += prior.seconds
 		if prior.nowUnix > nowUnix {
@@ -246,18 +268,39 @@ func (m *module) saveDuration(guildID, userID string, seconds, nowUnix int64) er
 	}
 	pending := pendingDuration{guildID: guildID, userID: userID, seconds: seconds, nowUnix: nowUnix}
 	m.pending[key] = pending
+	m.pendingMu.Unlock()
+	return m.persistPendingKey(key, 2)
+}
+
+func (m *module) persistPendingKey(key string, attempts int) error {
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	m.pendingMu.Lock()
+	pending, ok := m.pending[key]
+	m.pendingMu.Unlock()
+	if !ok {
+		return nil
+	}
 	var err error
 	// One immediate retry handles transient SQLite lock contention. Keep the
 	// duration in memory if both attempts fail; the next event or shutdown
 	// flush will retry the same accumulated amount.
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; attempt < attempts; attempt++ {
 		err = m.persistDuration(pending)
 		if err == nil {
-			delete(m.pending, key)
+			m.pendingMu.Lock()
+			current := m.pending[key]
+			current.seconds -= pending.seconds
+			if current.seconds <= 0 {
+				delete(m.pending, key)
+			} else {
+				m.pending[key] = current
+			}
+			m.pendingMu.Unlock()
 			return nil
 		}
 	}
-	slog.Warn("voice duration queued for retry", "guild", guildID, "job", key)
+	slog.Warn("voice duration queued for retry", "guild", pending.guildID, "job", key)
 	return err
 }
 
@@ -275,28 +318,72 @@ ON CONFLICT(guild, user) DO UPDATE SET
 }
 
 func (m *module) flushAll() {
-	m.flushGuild("")
+	m.detachGuild("")
 	m.retryPending()
 }
 
 func (m *module) flushGuild(guild string) {
+	m.detachGuild(guild)
+	go m.retryPending()
+}
+
+func (m *module) detachGuild(guild string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	if guild != "" {
+		if m.cutoffs == nil {
+			m.cutoffs = make(map[string]uint64)
+		}
+		m.cutoffs[guild]++
+	}
 	now := time.Now()
+	var detached []pendingDuration
 	for key, session := range m.active {
 		if guild == "" || session.guildID == guild {
 			delete(m.active, key)
-			_ = m.saveDuration(session.guildID, session.userID, session.uncounted(now), now.Unix())
+			if seconds := session.uncounted(now); seconds > 0 {
+				detached = append(detached, pendingDuration{guildID: session.guildID, userID: session.userID, seconds: seconds, nowUnix: now.Unix()})
+			}
 		}
 	}
+	m.mu.Unlock()
+	for _, duration := range detached {
+		m.queueDuration(duration)
+	}
+}
+
+func (m *module) queueDuration(duration pendingDuration) {
+	key := duration.guildID + ":" + duration.userID
+	m.pendingMu.Lock()
+	if prior, ok := m.pending[key]; ok {
+		duration.seconds += prior.seconds
+		if prior.nowUnix > duration.nowUnix {
+			duration.nowUnix = prior.nowUnix
+		}
+	}
+	m.pending[key] = duration
+	m.pendingMu.Unlock()
 }
 
 func (m *module) retryPending() {
 	m.writeMu.Lock()
 	defer m.writeMu.Unlock()
+	m.pendingMu.Lock()
+	pending := make(map[string]pendingDuration, len(m.pending))
 	for key, p := range m.pending {
+		pending[key] = p
+	}
+	m.pendingMu.Unlock()
+	for key, p := range pending {
 		if m.persistDuration(p) == nil {
-			delete(m.pending, key)
+			m.pendingMu.Lock()
+			current := m.pending[key]
+			current.seconds -= p.seconds
+			if current.seconds <= 0 {
+				delete(m.pending, key)
+			} else {
+				m.pending[key] = current
+			}
+			m.pendingMu.Unlock()
 		} else {
 			slog.Warn("voice duration pending", "guild", p.guildID, "job", key)
 		}
@@ -349,21 +436,24 @@ func (m *module) showActivity(ctx context.Context, s *discordgo.Session, i *disc
 }
 
 func (m *module) activityTotals(ctx context.Context, guild, user string) (total, lastActive int64, duration time.Duration, active bool, err error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.writeMu.Lock()
-	defer m.writeMu.Unlock()
 	err = m.Store.SQL().QueryRowContext(ctx, "SELECT total_seconds,last_active FROM voice_activity WHERE guild=? AND user=?", guild, user).Scan(&total, &lastActive)
 	if err != nil && err != sql.ErrNoRows {
+		m.writeMu.Unlock()
 		return 0, 0, 0, false, err
 	}
 	key := guild + ":" + user
+	m.pendingMu.Lock()
 	total += m.pending[key].seconds
+	m.pendingMu.Unlock()
+	m.writeMu.Unlock()
+	m.mu.Lock()
 	if session, ok := m.active[key]; ok {
 		now := time.Now()
 		total += max(0, session.uncounted(now))
 		duration, active = now.Sub(session.joinedAt), true
 	}
+	m.mu.Unlock()
 	return total, lastActive, duration, active, nil
 }
 
