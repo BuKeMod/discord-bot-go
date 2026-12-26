@@ -413,6 +413,102 @@ func TestEditDuringDeliveryBlocksDeleteAndRecovery(t *testing.T) {
 	}
 }
 
+func TestConflictingArchivePreservesRoomAndBlocksCloseRecoveryAndDelete(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		sent, parts int
+	}{{"claimed complete after three of five parts", 3, 5}, {"claimed complete without any parts", 0, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &ticketDiscord{}
+			h, s, _ := ticketFixture(t, d)
+			ctx := t.Context()
+			req := closeRequest{"g", "c", "u", "reason"}
+			blockClosedStatus(t, h)
+			if err := h.closeTicket(ctx, s, req, false); err == nil || d.sends.Load() != 1 {
+				t.Fatalf("fixture should fail after delivering the transcript: %v, sends=%d", err, d.sends.Load())
+			}
+			if _, err := h.Store.SQL().Exec("DROP TRIGGER block_closed_status"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.Store.SQL().Exec("UPDATE ticket_archives SET sent=?, parts=? WHERE channel_id='c'", tc.sent, tc.parts); err != nil {
+				t.Fatal(err)
+			}
+			for _, recovery := range []bool{true, false} {
+				if err := h.closeTicket(ctx, s, req, recovery); err == nil {
+					t.Errorf("conflicting archive allowed closure, recovery=%t", recovery)
+				}
+			}
+			stored, err := h.Store.GetTicket(ctx, "c")
+			if err != nil || stored.Status != "open" || d.sends.Load() != 1 || d.deletes.Load() != 0 {
+				t.Fatalf("conflict changed the ticket or sent more parts: %+v %v, sends=%d deletes=%d", stored, err, d.sends.Load(), d.deletes.Load())
+			}
+			if err := h.Store.CloseTicket(ctx, "c"); err != nil {
+				t.Fatal(err)
+			}
+			i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{GuildID: "g", ChannelID: "c", Member: &discordgo.Member{User: &discordgo.User{ID: "admin"}, Permissions: discordgo.PermissionAdministrator}}}
+			responseCtx, response := feature.ContextWithResponse(ctx)
+			if _, err := h.prepareArchiveDeletion(responseCtx, i); err != nil || len(response.Components) != 0 {
+				t.Fatalf("conflicting archive offered deletion: %v", err)
+			}
+		})
+	}
+}
+
+func TestArchiveDestinationChangesBlockClosureAndDeletion(t *testing.T) {
+	t.Run("during delivery", func(t *testing.T) {
+		d := &ticketDiscord{}
+		h, s, _ := ticketFixture(t, d)
+		transport := s.Client.Transport
+		var updated bool
+		s.Client.Transport = ticketRT(func(r *http.Request) (int, string) {
+			if d.sends.Load() == 1 && !updated {
+				updated = true
+				if err := h.Store.SetTicketArchivePolicy(t.Context(), "g", "no_archive"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res, err := transport.RoundTrip(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			body, err := io.ReadAll(res.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return res.StatusCode, string(body)
+		})
+		if err := h.closeTicket(t.Context(), s, closeRequest{"g", "c", "u", "reason"}, false); err == nil {
+			t.Fatal("closure used a destination that changed after delivery")
+		}
+		stored, err := h.Store.GetTicket(t.Context(), "c")
+		if err != nil || stored.Status != "open" || d.deletes.Load() != 0 {
+			t.Fatalf("ticket was not retained: %+v %v", stored, err)
+		}
+	})
+	t.Run("after separate delete confirmation was offered", func(t *testing.T) {
+		d := &ticketDiscord{}
+		h, s, _ := ticketFixture(t, d)
+		ctx := t.Context()
+		if err := h.closeTicket(ctx, s, closeRequest{"g", "c", "u", "reason"}, false); err != nil {
+			t.Fatal(err)
+		}
+		i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{GuildID: "g", ChannelID: "c", Member: &discordgo.Member{User: &discordgo.User{ID: "admin"}, Permissions: discordgo.PermissionAdministrator}}}
+		responseCtx, response := feature.ContextWithResponse(ctx)
+		if _, err := h.prepareArchiveDeletion(responseCtx, i); err != nil || len(response.Components) != 1 {
+			t.Fatalf("missing administrator confirmation: %v", err)
+		}
+		button := response.Components[0].(discordgo.ActionsRow).Components[0].(discordgo.Button)
+		digest := strings.TrimPrefix(button.CustomID, "ticket_delete_archived:")
+		if err := h.Store.SetTicketArchivePolicy(ctx, "g", "no_archive"); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.deleteArchivedTicket(ctx, s, i, digest); err == nil || d.deletes.Load() != 0 {
+			t.Fatalf("archive confirmation allowed deletion after the destination changed: %v", err)
+		}
+	})
+}
+
 func TestManualRetryUsesCurrentCloserAndReason(t *testing.T) {
 	d := &ticketDiscord{}
 	h, s, _ := ticketFixture(t, d)

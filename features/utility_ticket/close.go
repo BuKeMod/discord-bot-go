@@ -3,7 +3,6 @@ package utility_ticket
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -24,7 +23,7 @@ func (h *handler) start(ctx context.Context, s *discordgo.Session) error {
 		return errors.New("ticket requires SQLite")
 	}
 	rows, err := h.Store.SQL().QueryContext(ctx, `SELECT t.guild,t.channel_id,a.closer,a.reason FROM tickets t
-	 JOIN ticket_archives a ON t.channel_id=a.channel_id WHERE t.status='open' AND a.archived=1`)
+		JOIN ticket_archives a ON t.channel_id=a.channel_id WHERE t.status='open'`)
 	if err != nil {
 		return err
 	}
@@ -50,7 +49,12 @@ func (h *handler) start(ctx context.Context, s *discordgo.Session) error {
 			if ctx.Err() != nil {
 				return
 			}
-			if h.Store.IsModuleEnabled(ctx, j.guild, "tickets") {
+			checkpoint, err := h.archiveCheckpoint(ctx, j.channel)
+			if err != nil {
+				slog.Warn("ticket archive requires administrator review", "guild", j.guild, "ticket", j.channel)
+				continue
+			}
+			if checkpoint.archived && h.Store.IsModuleEnabled(ctx, j.guild, "tickets") {
 				h.queueClose(s, j, nil)
 			}
 		}
@@ -132,7 +136,7 @@ func (h *handler) startTicketClose(ctx context.Context, s *discordgo.Session, i 
 		}
 		// An administrator can refresh the transcript of a closed ticket before deleting it.
 		cfg, cfgErr := h.Store.GetTicketConfig(ctx, i.GuildID)
-		if _, _, err := h.archivedTicket(ctx, i); err != nil || cfgErr != nil || cfg.ArchivePolicy == "no_archive" {
+		if _, err := h.archivedTicket(ctx, i); err != nil || cfgErr != nil || cfg.ArchivePolicy == "no_archive" {
 			return denial, nil
 		}
 	}
@@ -184,7 +188,11 @@ func (h *handler) queueClose(s *discordgo.Session, req closeRequest, interaction
 		err := h.closeTicket(ctx, s, req, interaction == nil)
 		if err != nil {
 			// Discord errors may include private request/response bodies.
-			slog.Error("ticket close incomplete", "guild", guild, "ticket", channel, "step", err.Error())
+			if errors.Is(err, errArchiveConflict) {
+				slog.Warn("ticket archive requires administrator review", "guild", guild, "ticket", channel)
+			} else {
+				slog.Error("ticket close incomplete", "guild", guild, "ticket", channel, "step", err.Error())
+			}
 		}
 		if h.lifecycle.Err() == nil && interaction != nil {
 			message := "บันทึกบทสนทนาและปิดคำขอแล้ว ห้องเดิมยังอยู่"
@@ -232,10 +240,14 @@ func (h *handler) closeTicket(ctx context.Context, s *discordgo.Session, req clo
 	if err != nil || t == nil || t.Guild != guild || (t.Status != "open" && (recovering || t.Status != "closed")) {
 		return errors.New("lookup")
 	}
-	ch, err := s.Channel(channel, discordgo.WithContext(ctx))
-	if recovering && unknownChannel(err) {
-		return h.markClosed(ctx, channel)
+	checkpoint, err := h.archiveCheckpoint(ctx, channel)
+	if err != nil && (recovering || !errors.Is(err, errLegacyArchiveRevision)) {
+		return err
 	}
+	if recovering && !checkpoint.archived {
+		return errArchiveConflict
+	}
+	ch, err := s.Channel(channel, discordgo.WithContext(ctx))
 	if err != nil || !ticketTextChannel(ch, channel, guild) || ch.NSFW {
 		return errors.New("channel unavailable for transcript")
 	}
@@ -247,19 +259,12 @@ func (h *handler) closeTicket(ctx context.Context, s *discordgo.Session, req clo
 	if policyErr != nil || !permitted || !h.Config.HasMessageContent() || !h.Store.IsModuleEnabled(ctx, guild, "tickets") {
 		return errors.New("message content intent")
 	}
-	if !recovering && !h.liveTicketCloser(ctx, s, t, req.closer, t.Status == "closed") {
+	if !h.liveTicketCloser(ctx, s, t, req.closer, t.Status == "closed") {
 		return errTicketCloserRevoked
 	}
 	allowed, err := featureutil.BotHasChannelPermissions(ctx, s, guild, h.BotID, ch, discordgo.PermissionViewChannel|discordgo.PermissionReadMessageHistory)
 	if err != nil || !allowed {
 		return errors.New("read permissions")
-	}
-	var digest, destination, latest, previousCloser, previousReason string
-	var sent int
-	var archived bool
-	err = h.Store.SQL().QueryRowContext(ctx, `SELECT digest,destination,latest_id,sent,archived,closer,reason FROM ticket_archives WHERE channel_id=?`, channel).Scan(&digest, &destination, &latest, &sent, &archived, &previousCloser, &previousReason)
-	if err != nil && err != sql.ErrNoRows {
-		return errors.New("read checkpoint")
 	}
 	messages, newest, err := readTranscript(ctx, s, channel)
 	if err != nil {
@@ -269,14 +274,12 @@ func (h *handler) closeTicket(ctx context.Context, s *discordgo.Session, req clo
 		return errors.New("read transcript")
 	}
 	current := transcriptDigest(messages)
-	if recovering && (!archived || current != digest || latest != newest) {
-		return errors.New("history changed since archive")
+	target, dmOnly, err := h.destination(ctx, s, t)
+	if err != nil {
+		return err
 	}
-	if recovering {
-		target, _, err := h.destination(ctx, s, t)
-		if err != nil || target != destination {
-			return errors.New("archive destination changed")
-		}
+	if recovering && !checkpoint.completeFor(current, newest, target) {
+		return errArchiveConflict
 	}
 	if !recovering {
 		parts, err := splitTranscriptMessages(guild, channel, t.TicketNum, t.OwnerID, req.closer, req.reason, messages)
@@ -293,22 +296,20 @@ func (h *handler) closeTicket(ctx context.Context, s *discordgo.Session, req clo
 		}
 		partial := fmt.Sprintf("%s:partial:%x", current, hash.Sum(nil))
 		expected := partial
-		if archived {
+		if checkpoint.archived {
 			expected = current
 		}
-		target, dmOnly, err := h.destination(ctx, s, t)
-		if err != nil {
-			return err
-		}
-		if expected != digest || target != destination || newest != latest || req.closer != previousCloser || req.reason != previousReason {
-			sent = 0
-			archived = false
+		if expected != checkpoint.digest || target != checkpoint.destination || newest != checkpoint.latest || req.closer != checkpoint.closer || req.reason != checkpoint.reason {
+			checkpoint = archiveCheckpoint{}
 			_, err = h.Store.SQL().ExecContext(ctx, `INSERT OR REPLACE INTO ticket_archives(channel_id,digest,destination,latest_id,closer,reason,parts) VALUES(?,?,?,?,?,?,?)`, channel, partial, target, newest, req.closer, req.reason, len(parts))
 			if err != nil {
 				return errors.New("prepare checkpoint")
 			}
 		}
-		for i := sent; !archived && i < len(parts); i++ {
+		if checkpoint.parts != 0 && checkpoint.parts != len(parts) {
+			return errArchiveConflict
+		}
+		for i := checkpoint.sent; !checkpoint.archived && i < len(parts); i++ {
 			if !h.liveTicketCloser(ctx, s, t, req.closer, t.Status == "closed") {
 				return errTicketCloserRevoked
 			}
@@ -321,7 +322,7 @@ func (h *handler) closeTicket(ctx context.Context, s *discordgo.Session, req clo
 			}
 		}
 		config, configErr := h.Store.GetTicketConfig(ctx, guild)
-		if configErr == nil && config.SendOwnerCopy && !dmOnly && !archived && h.liveTicketCloser(ctx, s, t, req.closer, t.Status == "closed") {
+		if configErr == nil && config.SendOwnerCopy && !dmOnly && !checkpoint.archived && h.liveTicketCloser(ctx, s, t, req.closer, t.Status == "closed") {
 			if err := h.sendCopy(ctx, s, t, partial, parts); err != nil {
 				slog.Warn("ticket DM unavailable, archive delivered", "ticket", channel, "guild", guild)
 			}
@@ -331,17 +332,35 @@ func (h *handler) closeTicket(ctx context.Context, s *discordgo.Session, req clo
 	if err != nil || lastID != newest || transcriptDigest(verified) != current {
 		return errors.New("verify transcript")
 	}
-	last, err := s.ChannelMessages(channel, 1, "", "", "", discordgo.WithContext(ctx))
-	if err != nil || (len(last) == 0 && newest != "") || (len(last) > 0 && (last[0] == nil || last[0].ID != newest)) {
-		return errors.New("verify latest message")
+	finalTarget, _, err := h.destination(ctx, s, t)
+	if err != nil || finalTarget != target {
+		return errArchiveConflict
 	}
-	if !recovering && !h.liveTicketCloser(ctx, s, t, req.closer, t.Status == "closed") {
+	if err := verifyLatestMessage(ctx, s, channel, newest); err != nil {
+		return err
+	}
+	if !h.liveTicketCloser(ctx, s, t, req.closer, t.Status == "closed") {
 		return errTicketCloserRevoked
+	}
+	confirmed, err := h.archiveCheckpoint(ctx, channel)
+	if err != nil {
+		return err
+	}
+	if !confirmed.completeFor(current, newest, target) {
+		return errArchiveConflict
 	}
 	if err := h.markClosed(ctx, channel); err != nil {
 		return err
 	}
 	h.lifecycleLog(ctx, s, guild, fmt.Sprintf("Ticket #%04d closed · channel %s", t.TicketNum, channel))
+	return nil
+}
+
+func verifyLatestMessage(ctx context.Context, s *discordgo.Session, channel, newest string) error {
+	last, err := s.ChannelMessages(channel, 1, "", "", "", discordgo.WithContext(ctx))
+	if err != nil || (len(last) == 0 && newest != "") || (len(last) > 0 && (last[0] == nil || last[0].ID != newest)) {
+		return errors.New("verify latest message")
+	}
 	return nil
 }
 
@@ -356,6 +375,9 @@ func (h *handler) destination(ctx context.Context, s *discordgo.Session, t *stor
 	cfg, err := h.Store.GetTicketConfig(ctx, t.Guild)
 	if err != nil {
 		return "", false, errors.New("read destination")
+	}
+	if allowed, err := h.Store.ArchivePolicyAllowed(ctx, t.Guild, cfg.ArchivePolicy); err != nil || !allowed {
+		return "", false, errors.New("archive destination restricted by owner")
 	}
 	if cfg.ArchivePolicy == "channel" {
 		target := cfg.TranscriptChannelID
