@@ -70,13 +70,10 @@ func (s *Store) PendingTicketRecoveryIncidents(ctx context.Context, limit int) (
 }
 
 // TicketRecoveryIncidentsForReconciliation includes pending notices and nonresolved incidents.
-func (s *Store) TicketRecoveryIncidentsForReconciliation(ctx context.Context, limit int) ([]TicketRecoveryIncident, error) {
-	if limit < 1 || limit > 100 {
-		limit = 25
-	}
+func (s *Store) TicketRecoveryIncidentsForReconciliation(ctx context.Context) ([]TicketRecoveryIncident, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT channel_id,guild,status,admin_channel_id,message_id,notification_pending,notification_attempts,create_uncertain,created_at,updated_at
 	FROM ticket_recovery_incidents WHERE notification_pending=1 OR (status<>'resolved' AND EXISTS (SELECT 1 FROM tickets WHERE tickets.channel_id=ticket_recovery_incidents.channel_id AND tickets.status='closed'))
-	ORDER BY updated_at,channel_id LIMIT ?`, limit)
+	ORDER BY created_at,channel_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -94,6 +91,19 @@ func (s *Store) TicketRecoveryIncidentsForReconciliation(ctx context.Context, li
 	return incidents, rows.Err()
 }
 
+// BeginTicketRecoveryNoticeCreate records an uncertain in-flight create before the Discord POST.
+func (s *Store) BeginTicketRecoveryNoticeCreate(ctx context.Context, channel, adminChannel string, updatedAt int64) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE ticket_recovery_incidents SET admin_channel_id=?,message_id='',create_uncertain=1,notification_pending=0,updated_at=? WHERE channel_id=?`, adminChannel, updatedAt, channel)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n != 1 {
+		return errors.New("ticket recovery incident missing")
+	}
+	return err
+}
+
 // MarkTicketRecoveryCreateUncertain fails closed after a notice create whose outcome is unknown.
 func (s *Store) MarkTicketRecoveryCreateUncertain(ctx context.Context, channel string, updatedAt int64) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE ticket_recovery_incidents SET create_uncertain=1,notification_pending=0,notification_attempts=notification_attempts+1,updated_at=? WHERE channel_id=?`, updatedAt, channel)
@@ -101,7 +111,7 @@ func (s *Store) MarkTicketRecoveryCreateUncertain(ctx context.Context, channel s
 }
 
 func (s *Store) UpdateTicketRecoveryNotice(ctx context.Context, channel, adminChannel, message string, pending bool, attempts int, updatedAt int64) error {
-	result, err := s.db.ExecContext(ctx, `UPDATE ticket_recovery_incidents SET admin_channel_id=?,message_id=?,notification_pending=?,notification_attempts=?,updated_at=? WHERE channel_id=?`, adminChannel, message, pending, attempts, updatedAt, channel)
+	result, err := s.db.ExecContext(ctx, `UPDATE ticket_recovery_incidents SET admin_channel_id=?,message_id=?,notification_pending=?,notification_attempts=?,create_uncertain=0,updated_at=? WHERE channel_id=?`, adminChannel, message, pending, attempts, updatedAt, channel)
 	if err != nil {
 		return err
 	}

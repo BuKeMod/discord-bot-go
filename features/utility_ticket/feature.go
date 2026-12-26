@@ -19,6 +19,7 @@ type handler struct {
 	active                 sync.Map
 	creating               sync.Map
 	configuring            sync.Map
+	adminLogNotices        sync.Map
 	workers                sync.WaitGroup
 	noArchiveConfirmations sync.Map
 	rebuildConfirmations   sync.Map

@@ -46,13 +46,12 @@ func (h *handler) start(ctx context.Context, s *discordgo.Session) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	h.workers.Add(1)
+	h.workers.Add(2)
 	go func() {
 		defer h.workers.Done()
 		if err := h.reconcileDeletedTickets(ctx, s); err != nil && ctx.Err() == nil {
 			slog.Warn("ticket deletion reconciliation pending")
 		}
-		h.reconcileAdminLog(ctx, s)
 		for _, j := range jobs {
 			if ctx.Err() != nil {
 				return
@@ -66,6 +65,10 @@ func (h *handler) start(ctx context.Context, s *discordgo.Session) error {
 				h.queueClose(s, j, nil)
 			}
 		}
+	}()
+	go func() {
+		defer h.workers.Done()
+		h.reconcileAdminLog(ctx, s)
 	}()
 	return nil
 }

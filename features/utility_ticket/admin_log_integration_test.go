@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -151,7 +152,7 @@ func TestStaleAndUnauthorizedRecoveryButtonsCannotOpenReview(t *testing.T) {
 	}
 }
 
-func TestStartupUsesClosedTicketAsAuthorityForStaleRecoveryStatus(t *testing.T) {
+func TestStartupKeepsIncompleteClosedRebuildReviewable(t *testing.T) {
 	d := &ticketDiscord{}
 	h, s, _ := ticketFixture(t, d)
 	ctx := t.Context()
@@ -188,8 +189,68 @@ func TestStartupUsesClosedTicketAsAuthorityForStaleRecoveryStatus(t *testing.T) 
 	}
 	m.Stop()
 	incident, err := h.Store.TicketRecoveryIncident(ctx, "c")
-	if err != nil || incident == nil || incident.Status != "resolved" || incident.NotificationPending || updates != 1 {
-		t.Fatalf("startup reconciliation did not resolve stale alert: incident=%+v updates=%d err=%v", incident, updates, err)
+	if err != nil || incident == nil || incident.Status != "recovering" || incident.NotificationPending || updates != 0 {
+		t.Fatalf("incomplete closed rebuild was incorrectly resolved: incident=%+v updates=%d err=%v", incident, updates, err)
+	}
+}
+
+func TestUnconfiguredIncidentStillWritesSafeSystemLog(t *testing.T) {
+	h, s, _ := ticketFixture(t, &ticketDiscord{})
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	h.adminLog(t.Context(), s, "g", "c", adminLogRecoveryNeedsReview)
+	if !strings.Contains(output.String(), "ticket_number=1") || !strings.Contains(output.String(), "operation=\"needs administrator review\"") {
+		t.Fatalf("missing safe incident system log: %s", output.String())
+	}
+}
+
+func TestStartupReconcilesAdminLogBeyondFirstUnconfiguredBatch(t *testing.T) {
+	d := &ticketDiscord{}
+	h, s, _ := ticketFixture(t, d)
+	ctx := t.Context()
+	for n := 0; n < 27; n++ {
+		channel, guild := fmt.Sprintf("old-%02d", n), fmt.Sprintf("unconfigured-%02d", n)
+		if err := h.Store.CreateTicket(ctx, channel, guild, "owner", n+2, int64(n+2)); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Store.SaveTicketRecoveryIncident(ctx, storage.TicketRecoveryIncident{ChannelID: channel, Guild: guild, Status: "review", NotificationPending: true, CreatedAt: int64(n + 1), UpdatedAt: int64(n + 1)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := h.Store.SetAdminLogConfig(ctx, "g", storage.AdminLogConfig{ChannelID: "admin-log"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Store.SaveTicketRecoveryIncident(ctx, storage.TicketRecoveryIncident{ChannelID: "c", Guild: "g", Status: "review", NotificationPending: true, CreatedAt: 100, UpdatedAt: 100}); err != nil {
+		t.Fatal(err)
+	}
+	var notice []byte
+	original := s.Client.Transport
+	s.Client.Transport = ticketRT(func(r *http.Request) (int, string) {
+		if strings.HasSuffix(r.URL.Path, "/channels/admin-log") {
+			return 200, `{"id":"admin-log","guild_id":"g","type":0,"permission_overwrites":[{"id":"g","type":0,"deny":"1024"}]}`
+		}
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/channels/admin-log/messages") {
+			notice, _ = io.ReadAll(r.Body)
+			return 200, `{"id":"notice"}`
+		}
+		res, err := original.RoundTrip(r)
+		if err != nil {
+			return 500, `{}`
+		}
+		defer res.Body.Close()
+		body, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(body)
+	})
+	m := New(h.Dependencies)
+	if err := m.Start(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	m.Stop()
+	incident, err := h.Store.TicketRecoveryIncident(ctx, "c")
+	if err != nil || incident == nil || incident.MessageID != "notice" || incident.NotificationPending || !bytes.Contains(notice, []byte("Ticket #1")) {
+		t.Fatalf("later valid notice was starved by earlier unconfigured incidents: incident=%+v notice=%s err=%v", incident, notice, err)
 	}
 }
 
@@ -228,6 +289,44 @@ func TestUnknownAdminLogCreateOutcomeIsNeverRetried(t *testing.T) {
 	incident, err := h.Store.TicketRecoveryIncident(ctx, "c")
 	if err != nil || incident == nil || !incident.CreateUncertain || incident.MessageID != "" || incident.NotificationPending || creates != 1 {
 		t.Fatalf("unknown create outcome retried or not persisted: incident=%+v creates=%d err=%v", incident, creates, err)
+	}
+}
+
+func TestUnknownReplacementOutcomeIsNeverRetried(t *testing.T) {
+	h, s, _ := ticketFixture(t, &ticketDiscord{})
+	ctx := t.Context()
+	if err := h.Store.SetAdminLogConfig(ctx, "g", storage.AdminLogConfig{ChannelID: "admin-log"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Store.SaveTicketRecoveryIncident(ctx, storage.TicketRecoveryIncident{ChannelID: "c", Guild: "g", Status: "review", AdminChannelID: "admin-log", MessageID: "notice-old", CreatedAt: 1, UpdatedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	creates := 0
+	original := s.Client.Transport
+	s.Client.Transport = ticketRT(func(r *http.Request) (int, string) {
+		if strings.HasSuffix(r.URL.Path, "/channels/admin-log") {
+			return 200, `{"id":"admin-log","guild_id":"g","type":0,"permission_overwrites":[{"id":"g","type":0,"deny":"1024"}]}`
+		}
+		if r.Method == http.MethodPatch && strings.HasSuffix(r.URL.Path, "/channels/admin-log/messages/notice-old") {
+			return 404, `{"code":10008}`
+		}
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/channels/admin-log/messages") {
+			creates++
+			return 503, `{}`
+		}
+		res, err := original.RoundTrip(r)
+		if err != nil {
+			return 500, `{}`
+		}
+		defer res.Body.Close()
+		body, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(body)
+	})
+	h.adminLog(ctx, s, "g", "c", adminLogRecoveryNeedsReview)
+	h.adminLog(ctx, s, "g", "c", adminLogRecoveryStarted)
+	incident, err := h.Store.TicketRecoveryIncident(ctx, "c")
+	if err != nil || incident == nil || creates != 1 || incident.MessageID != "" || !incident.CreateUncertain || incident.NotificationPending {
+		t.Fatalf("uncertain replacement was retried or not persisted: incident=%+v creates=%d err=%v", incident, creates, err)
 	}
 }
 

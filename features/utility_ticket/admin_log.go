@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
@@ -22,6 +23,14 @@ const (
 )
 
 const maxAdminLogAttempts = 5
+
+// Serialize notice changes for one ticket across startup and live recovery.
+func (h *handler) lockAdminLogNotice(channel string) func() {
+	lock, _ := h.adminLogNotices.LoadOrStore(channel, &sync.Mutex{})
+	mu := lock.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
 
 func (e adminLogEvent) text() string {
 	switch e {
@@ -54,11 +63,14 @@ func (h *handler) adminLog(ctx context.Context, s *discordgo.Session, guild, tic
 	if h.Store == nil || guild == "" || event.status() == "" {
 		return
 	}
+	unlock := h.lockAdminLogNotice(ticketChannel)
+	defer unlock()
 	ticket, err := h.Store.GetTicket(ctx, ticketChannel)
 	if err != nil || ticket == nil || ticket.Guild != guild {
 		slog.Warn("ticket Admin Log incident", "guild", guild, "operation", "ticket_unavailable")
 		return
 	}
+	slog.Warn("ticket Admin Log incident", "guild", guild, "ticket_number", ticket.TicketNum, "operation", event.text())
 	incident, err := h.Store.TicketRecoveryIncident(ctx, ticketChannel)
 	if err != nil {
 		slog.Warn("ticket Admin Log incident", "guild", guild, "ticket_number", ticket.TicketNum, "operation", "storage_read")
@@ -74,10 +86,10 @@ func (h *handler) adminLog(ctx context.Context, s *discordgo.Session, guild, tic
 		slog.Warn("ticket Admin Log incident", "guild", guild, "ticket_number", ticket.TicketNum, "operation", "storage_write")
 		return
 	}
-	h.deliverAdminLog(ctx, s, ticket, event.status())
+	h.deliverAdminLogLocked(ctx, s, ticket)
 }
 
-func (h *handler) deliverAdminLog(ctx context.Context, s *discordgo.Session, ticket *storage.TicketInfo, status string) {
+func (h *handler) deliverAdminLogLocked(ctx context.Context, s *discordgo.Session, ticket *storage.TicketInfo) {
 	incident, err := h.Store.TicketRecoveryIncident(ctx, ticket.ChannelID)
 	if err != nil || incident == nil || !incident.NotificationPending || incident.NotificationAttempts >= maxAdminLogAttempts {
 		return
@@ -93,8 +105,8 @@ func (h *handler) deliverAdminLog(ctx context.Context, s *discordgo.Session, tic
 		slog.Warn("ticket Admin Log delivery skipped", "guild", ticket.Guild, "ticket_number", ticket.TicketNum, "operation", "audience_unverified")
 		return
 	}
-	content := fmt.Sprintf("Ticket #%d: %s.", ticket.TicketNum, status)
-	components := recoveryNoticeComponents(ticket.ChannelID, status)
+	content := fmt.Sprintf("Ticket #%d: %s.", ticket.TicketNum, incident.Status)
+	components := recoveryNoticeComponents(ticket.ChannelID, incident.Status)
 	confirmedDeleted := false
 	if incident.MessageID != "" {
 		if incident.AdminChannelID != cfg.ChannelID {
@@ -115,6 +127,9 @@ func (h *handler) deliverAdminLog(ctx context.Context, s *discordgo.Session, tic
 	}
 	if incident.AdminChannelID != "" && incident.MessageID == "" && !confirmedDeleted {
 		// A changed destination is not evidence that the old message was deleted.
+		return
+	}
+	if err := h.Store.BeginTicketRecoveryNoticeCreate(ctx, ticket.ChannelID, cfg.ChannelID, time.Now().UnixMilli()); err != nil {
 		return
 	}
 	message, sendErr := s.ChannelMessageSendComplex(cfg.ChannelID, &discordgo.MessageSend{
@@ -154,7 +169,7 @@ func unknownMessage(err error) bool {
 }
 
 func (h *handler) reconcileAdminLog(ctx context.Context, s *discordgo.Session) {
-	incidents, err := h.Store.TicketRecoveryIncidentsForReconciliation(ctx, 25)
+	incidents, err := h.Store.TicketRecoveryIncidentsForReconciliation(ctx)
 	if err != nil {
 		return
 	}
@@ -162,39 +177,68 @@ func (h *handler) reconcileAdminLog(ctx context.Context, s *discordgo.Session) {
 		if ctx.Err() != nil {
 			return
 		}
-		ticket, err := h.Store.GetTicket(ctx, incident.ChannelID)
-		if err != nil || ticket == nil || ticket.Guild != incident.Guild {
-			continue
-		}
-		status := incident.Status
-		if ticket.Status == "closed" && status != "resolved" {
-			status = "resolved"
-			if err := h.Store.SaveTicketRecoveryIncident(ctx, storage.TicketRecoveryIncident{ChannelID: incident.ChannelID, Guild: incident.Guild, Status: status, UpdatedAt: time.Now().UnixMilli()}); err != nil {
-				continue
-			}
-			updated, err := h.Store.TicketRecoveryIncident(ctx, incident.ChannelID)
-			if err != nil || updated == nil {
-				continue
-			}
-			incident = *updated
-		}
-		for incident.NotificationPending && incident.NotificationAttempts < maxAdminLogAttempts && ctx.Err() == nil {
-			previousAttempts := incident.NotificationAttempts
-			h.deliverAdminLog(ctx, s, ticket, status)
-			updated, err := h.Store.TicketRecoveryIncident(ctx, incident.ChannelID)
-			if err != nil || updated == nil || !updated.NotificationPending || updated.NotificationAttempts <= previousAttempts {
-				break
-			}
-			incident = *updated
-			timer := time.NewTimer(100 * time.Millisecond)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
+		h.reconcileAdminLogIncident(ctx, s, incident)
+	}
+}
+
+func (h *handler) reconcileAdminLogIncident(ctx context.Context, s *discordgo.Session, existing storage.TicketRecoveryIncident) {
+	unlock := h.lockAdminLogNotice(existing.ChannelID)
+	defer unlock()
+
+	ticket, err := h.Store.GetTicket(ctx, existing.ChannelID)
+	if err != nil || ticket == nil || ticket.Guild != existing.Guild {
+		return
+	}
+	incident, err := h.Store.TicketRecoveryIncident(ctx, existing.ChannelID)
+	if err != nil || incident == nil {
+		return
+	}
+	if ticket.Status == "closed" && incident.Status != "resolved" {
+		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		complete := h.archiveCompleteCurrent(checkCtx, s, ticket)
+		cancel()
+		if complete {
+			incident.Status = "resolved"
+			incident.UpdatedAt = time.Now().UnixMilli()
+			if err := h.Store.SaveTicketRecoveryIncident(ctx, *incident); err != nil {
 				return
-			case <-timer.C:
+			}
+			incident, err = h.Store.TicketRecoveryIncident(ctx, existing.ChannelID)
+			if err != nil || incident == nil {
+				return
 			}
 		}
 	}
+	for incident.NotificationPending && incident.NotificationAttempts < maxAdminLogAttempts && ctx.Err() == nil {
+		previousAttempts := incident.NotificationAttempts
+		deliverCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		h.deliverAdminLogLocked(deliverCtx, s, ticket)
+		cancel()
+		incident, err = h.Store.TicketRecoveryIncident(ctx, existing.ChannelID)
+		if err != nil || incident == nil || !incident.NotificationPending || incident.NotificationAttempts <= previousAttempts {
+			return
+		}
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+func (h *handler) archiveCompleteCurrent(ctx context.Context, s *discordgo.Session, ticket *storage.TicketInfo) bool {
+	checkpoint, err := h.archiveCheckpoint(ctx, ticket.ChannelID)
+	if err != nil || !checkpoint.archived {
+		return false
+	}
+	messages, latest, err := readTranscript(ctx, s, ticket.ChannelID)
+	if err != nil {
+		return false
+	}
+	target, _, err := h.destination(ctx, s, ticket)
+	return err == nil && checkpoint.completeFor(transcriptDigest(messages), latest, target)
 }
 
 func (h *handler) reviewRecoveryIncident(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate, channel string) error {
@@ -214,7 +258,7 @@ func (h *handler) reviewRecoveryIncident(ctx context.Context, s *discordgo.Sessi
 	if _, err := logs_config.VerifyAdminLogDestination(ctx, s, i.GuildID, h.BotID, cfg); err != nil {
 		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseChannelMessageWithSource, Data: &discordgo.InteractionResponseData{Content: deny, Flags: discordgo.MessageFlagsEphemeral}})
 	}
-	if ticket.Status == "closed" {
+	if ticket.Status == "closed" && h.archiveCompleteCurrent(ctx, s, ticket) {
 		if incident.Status != "resolved" {
 			h.adminLog(ctx, s, i.GuildID, channel, adminLogRecoveryCompleted)
 		}
