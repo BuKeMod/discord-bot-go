@@ -281,6 +281,7 @@ func (h *handler) handleRepairComponent(ctx context.Context, s *discordgo.Sessio
 		if err := h.Store.RepairSetting(ctx, i.GuildID, target.key, target.oldID, parts[2]); err != nil {
 			return respond(s, i, "บันทึกไม่สำเร็จ การตั้งค่าเดิมอาจถูกแก้ไปแล้ว กรุณาเริ่ม `/repair` ใหม่")
 		}
+		feature.CurrentRegistry(ctx).InvalidateHealth(i.GuildID, "")
 		return finishRepair(s, i, "✅ ซ่อมการตั้งค่าแล้ว")
 	}
 	return respond(s, i, "ไม่รู้จักคำสั่งซ่อมนี้ กรุณาเริ่ม `/repair` ใหม่")

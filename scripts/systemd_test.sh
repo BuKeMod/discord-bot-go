@@ -10,12 +10,14 @@ work=$(mktemp -d)
 tar -xzf "$1" -C "$work"
 cd "$work"
 bot=bin/discord-bot-linux-amd64
-printf 'DISCORD_TOKEN=fixture\nDISCORD_GUILD_ID=123456789012345678\n' > .env
+printf 'DISCORD_TOKEN=fixture\n' > .env
 "$bot" -check -env-file .env
 
 # Retain the real binary for database operations during first install.
 cp "$bot" "$work/real-bot"
 mkdir data
+"$bot" -check -env-file .env -probe-db "$work/data/bot.db"
+"$bot" status -db "$work/data/bot.db"
 python3 - <<'PY'
 import sqlite3
 with sqlite3.connect("data/bot.db") as db:

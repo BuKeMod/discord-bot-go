@@ -21,6 +21,8 @@ Feature IDs are durable identifiers. New modules that want a guild toggle must s
 
 ## Compatibility, migration, and rollback
 
+[ADR 0008](0008-ticket-archive-policy.md) permits retiring only the `ticket_transcripts` and `ticket_no_archive` toggle keys in the new baseline, provided their access restrictions are preserved through policy controls.
+
 Guild group identifiers are stored in SQLite. Existing identifiers and their access restrictions must remain intact. New identifiers are installed per `Store` at startup and receive defaults when guild module state is initialized. Changes to storage schema require a migration and a verified database snapshot before migration. Rollback restores the pre-migration snapshot and the prior application version; it must not silently delete newly introduced module rows.
 
 ## Verification

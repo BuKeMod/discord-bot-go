@@ -45,10 +45,7 @@ func TestSyncCommandsRegistersExpectedScopeAndStartsGateway(t *testing.T) {
 func testGateway(t *testing.T, mode string) {
 	freshDir(t)
 	const guildID = "123456789012345678"
-	commandPath := "/api/v10/applications/987654321098765432/guilds/" + guildID + "/commands"
-	if mode == "first" {
-		commandPath = "/api/v10/applications/987654321098765432/commands"
-	}
+	commandPath := "/api/v10/applications/987654321098765432/commands"
 	var gatewayStarted atomic.Bool
 	doctor := mode == "doctor" || mode == "no-ack"
 	registered := make(chan []discordgo.ApplicationCommand, 1)
@@ -158,7 +155,7 @@ func testGateway(t *testing.T, mode string) {
 	dir := t.TempDir()
 	config := filepath.Join(dir, "bot.env")
 	dbPath := filepath.ToSlash(filepath.Join(dir, "bot.db"))
-	if err := os.WriteFile(config, []byte("DISCORD_TOKEN=fake-token\nDISCORD_GUILD_ID="+guildID+"\nDB_PATH="+dbPath+"\n"), 0600); err != nil {
+	if err := os.WriteFile(config, []byte("DISCORD_TOKEN=fake-token\nDB_PATH="+dbPath+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

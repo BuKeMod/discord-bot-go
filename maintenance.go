@@ -1,13 +1,53 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"os"
 
 	"personal-discord-bot/internal/storage"
 )
+
+func databaseReset(ctx context.Context, args []string) error {
+	flags := flag.NewFlagSet("reset", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	values := make(map[string]string)
+	for _, name := range []string{"db", "backup", "confirm"} {
+		flags.Func(name, "", func(value string) error {
+			if _, ok := values[name]; ok {
+				return errors.New("duplicate flag")
+			}
+			values[name] = value
+			return nil
+		})
+	}
+	if flags.Parse(args) != nil || flags.NArg() != 0 || values["db"] == "" || values["backup"] == "" {
+		return errors.New("usage: reset -db PATH -backup NEW_PATH -confirm RESET")
+	}
+	if err := storage.ResetDatabase(ctx, values["db"], values["backup"], values["confirm"]); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stdout, "ล้างฐานข้อมูลแล้ว สำเนาที่ตรวจแล้วอยู่ที่ %s\n", values["backup"])
+	return nil
+}
+
+func databaseStatus(args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("status", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	path := flags.String("db", "", "SQLite database path")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || *path == "" {
+		return errors.New("usage: status -db PATH")
+	}
+	status, err := storage.InstalledDatabaseStatus(*path)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(out, status)
+	return err
+}
 
 // databaseMaintenance implements the standalone backup and restore commands.
 func databaseMaintenance(args []string) error {

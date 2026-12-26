@@ -19,7 +19,7 @@ const testGuild = "123456789012345678"
 func freshDir(t *testing.T) {
 	t.Helper()
 	t.Chdir(t.TempDir())
-	for _, k := range []string{"DISCORD_TOKEN", "DISCORD_GUILD_ID", "MULTI_GUILD", "DB_PATH", "GLOBAL_COMMANDS", "NOTIFY_SOCKET"} {
+	for _, k := range []string{"DISCORD_TOKEN", "DISCORD_GUILD_ID", "MULTI_GUILD", "BOT_ALLOWED_GUILDS", "BOT_DENIED_MODULES", "DB_PATH", "GLOBAL_COMMANDS", "NOTIFY_SOCKET"} {
 		t.Setenv(k, "")
 		if err := os.Unsetenv(k); err != nil {
 			t.Fatal(err)
@@ -73,36 +73,30 @@ func TestInteractiveSetupAndDoctor(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := config.Load(); err != nil || !c.MultiGuild || !c.GlobalCommands || c.GuildID != "" || calls != 1 {
+	if c, err := config.Load(); err != nil || !c.GlobalCommands || calls != 1 {
 		t.Fatalf("new install scope, err=%v", err)
 	}
 	original := "DISCORD_TOKEN=old-secret\nDISCORD_GUILD_ID=" + testGuild + "\n# settings\nBOT_STATUS=Playing game\n"
 	if err := os.WriteFile(".env", []byte(original), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		token string
-		ok    bool
-	}{
-		{"rejected-secret", false}, {"", false}, {"new-secret", true},
-	} {
-		read := func(_ context.Context, secret bool) (string, error) {
-			if !secret {
-				t.Fatal("changing token must preserve legacy guild")
-			}
-			if tc.token == "" {
-				return "", context.Canceled
-			}
-			return tc.token, nil
+	readCalled := false
+	err := runWithConsole(ctx, []string{"-setup"}, true, func(_ context.Context, secret bool) (string, error) {
+		readCalled = true
+		if !secret {
+			t.Fatal("token prompt must be secret")
 		}
-		err := runWithConsole(ctx, []string{"-setup"}, true, read)
-		if (err == nil) != tc.ok || err != nil && strings.Contains(err.Error(), "secret") {
-			t.Fatalf("setup outcome %v", err)
-		}
-		data, err := os.ReadFile(".env")
-		if err != nil || !tc.ok && string(data) != original || tc.ok && string(data) != strings.Replace(original, "old-secret", "new-secret", 1) {
-			t.Fatal("unexpected config changes")
-		}
+		return "new-secret", nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "DISCORD_GUILD_ID") || !readCalled {
+		t.Fatalf("setup should refuse to rewrite retired scope: %v", err)
+	}
+	data, err := os.ReadFile(".env")
+	if err != nil || string(data) != original {
+		t.Fatal("setup changed retired configuration")
+	}
+	if err := os.WriteFile(".env", []byte("DISCORD_TOKEN=ready-token\n# settings\nBOT_STATUS=Playing game\n"), 0600); err != nil {
+		t.Fatal(err)
 	}
 	if err := runWithConsole(ctx, []string{"-check"}, true, expectNoPrompt); err != nil {
 		t.Fatal(err)

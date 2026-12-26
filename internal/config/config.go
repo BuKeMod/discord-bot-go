@@ -9,36 +9,30 @@ import (
 	"strings"
 
 	"github.com/joho/godotenv"
-	"personal-discord-bot/internal/guildmodule"
 )
 
 type Config struct {
-	Token, GuildID, DBPath   string
-	WelcomeEnabled           bool
-	RolesEnabled             bool
-	MemberLogsEnabled        bool
-	MessageLogsEnabled       bool
-	TicketTranscriptsEnabled bool
-	GlobalCommands           bool
-	MultiGuild               bool
-	BotStatus                string
-	Warnings                 []string
-	AllowedGuilds            []string
-	DeniedModules            map[string][]string
+	BotOwnerID                               string
+	Token, DBPath                            string
+	DashboardClientID, DashboardClientSecret string
+	WelcomeEnabled                           bool
+	RolesEnabled                             bool
+	MemberLogsEnabled                        bool
+	MessageLogsEnabled                       bool
+	TicketTranscriptsEnabled                 bool
+	GlobalCommands                           bool
+	BotStatus                                string
+	Warnings                                 []string
 }
 
 // HasMessageContent reports whether the running bot has the privileged intent needed to read ticket transcripts.
 func (c Config) HasMessageContent() bool { return c.TicketTranscriptsEnabled || c.MessageLogsEnabled }
 
-var ErrCredentials = errors.New("ต้องระบุ DISCORD_TOKEN และหากจำกัดเซิร์ฟเวอร์เดียวให้ตรวจ DISCORD_GUILD_ID ลองเปิดใน terminal ด้วย -setup หรือกำหนดค่าใน .env")
+var ErrCredentials = errors.New("ต้องระบุ DISCORD_TOKEN ใน environment หรือไฟล์ .env")
+
+var retiredGuildKeys = []string{"DISCORD_GUILD_ID", "MULTI_GUILD", "BOT_ALLOWED_GUILDS"}
 
 func Load() (Config, error) {
-	return load()
-}
-
-// LoadWithGroups validates owner restrictions against the runtime feature catalog.
-func LoadWithGroups(groups []string) (Config, error) { return load(groups...) }
-func load(groups ...string) (Config, error) {
 	values, err := readOptional(".env")
 	if err != nil {
 		return Config{}, err
@@ -60,12 +54,22 @@ func load(groups ...string) (Config, error) {
 			}
 		}
 	}
+	if _, ok := os.LookupEnv("BOT_DENIED_MODULES"); ok {
+		return Config{}, retiredDeniedModulesError()
+	}
+	if err := validateDeniedModules(values); err != nil {
+		return Config{}, err
+	}
 	if err := validateFileConfigKeys(values); err != nil {
 		return Config{}, err
 	}
-	_, fromFile := values["DISCORD_GUILD_ID"]
-	_, fromEnv := os.LookupEnv("DISCORD_GUILD_ID")
-	c, err := parseScope(lookup, fromFile || fromEnv, groups...)
+	if err := validateRetiredGuildKeys(values); err != nil {
+		return Config{}, err
+	}
+	if err := validateRetiredGuildEnvironment(); err != nil {
+		return Config{}, err
+	}
+	c, err := parseScope(lookup)
 	c.Warnings = fileWarnings(values)
 	return c, err
 }
@@ -81,14 +85,20 @@ func readOptional(path string) (map[string]string, error) {
 	return values, nil
 }
 
-// LoadFile validates the supplied file independently of the process environment.
+// RejectDeniedModuleSource prevents interactive setup from prompting or saving while the retired source remains.
+func RejectDeniedModuleSource(path string) error {
+	if _, ok := os.LookupEnv("BOT_DENIED_MODULES"); ok {
+		return retiredDeniedModulesError()
+	}
+	values, err := readOptional(path)
+	if err != nil {
+		return err
+	}
+	return validateDeniedModules(values)
+}
+
+// LoadFile uses values from the supplied file and rejects retired process keys.
 func LoadFile(path string) (Config, error) {
-	return loadFile(path)
-}
-func LoadFileWithGroups(path string, groups []string) (Config, error) {
-	return loadFile(path, groups...)
-}
-func loadFile(path string, groups ...string) (Config, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("read configuration file %s: %w", path, err)
@@ -98,12 +108,35 @@ func loadFile(path string, groups ...string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("invalid .env syntax in %s", path)
 	}
+	if err := validateDeniedModules(values); err != nil {
+		return Config{}, err
+	}
+	if _, ok := os.LookupEnv("BOT_DENIED_MODULES"); ok {
+		return Config{}, retiredDeniedModulesError()
+	}
 	if err := validateFileConfigKeys(values); err != nil {
 		return Config{}, err
 	}
-	c, err := parseFileValues(values, groups...)
+	if err := validateRetiredGuildKeys(values); err != nil {
+		return Config{}, err
+	}
+	if err := validateRetiredGuildEnvironment(); err != nil {
+		return Config{}, err
+	}
+	c, err := parseFileValues(values)
 	c.Warnings = fileWarnings(values)
 	return c, err
+}
+
+func validateDeniedModules(values map[string]string) error {
+	if _, ok := values["BOT_DENIED_MODULES"]; ok {
+		return retiredDeniedModulesError()
+	}
+	return nil
+}
+
+func retiredDeniedModulesError() error {
+	return errors.New("BOT_DENIED_MODULES is no longer supported; before starting, use `discord-bot policy set -db <path> -actor <owner-id> -guild <guild-id> -group <group-key> -restricted true|false` for every prior restriction, verify each reported audit entry with `discord-bot policy list -db <path>`, then remove BOT_DENIED_MODULES from the process environment and selected config file")
 }
 
 // Warn about possible misspellings while allowing additional deployment settings.
@@ -114,7 +147,7 @@ func fileWarnings(values map[string]string) []string {
 		case "DISCORD_TOKEN", "DISCORD_GUILD_ID", "DB_PATH", "WELCOME_ENABLED",
 			"MEMBER_LOGS_ENABLED", "MESSAGE_LOGS_ENABLED", "TICKET_TRANSCRIPTS_ENABLED",
 			"ROLES_ENABLED", "GLOBAL_COMMANDS", "MULTI_GUILD", "BOT_STATUS",
-			"BOT_ALLOWED_GUILDS", "BOT_DENIED_MODULES":
+			"BOT_ALLOWED_GUILDS":
 			continue
 		}
 		for _, prefix := range []string{"DISCORD_", "TICKET_", "MEMBER_LOGS_", "MESSAGE_LOGS_", "WELCOME_", "ROLES_"} {
@@ -133,7 +166,7 @@ func validateFileConfigKeys(values map[string]string) error {
 		for _, prefix := range []string{"DISCORD_GUILD_", "BOT_ALLOWED_", "BOT_DENIED_"} {
 			if strings.HasPrefix(key, prefix) {
 				switch key {
-				case "DISCORD_GUILD_ID", "BOT_ALLOWED_GUILDS", "BOT_DENIED_MODULES":
+				case "DISCORD_GUILD_ID", "BOT_ALLOWED_GUILDS":
 					// Recognized keys in these namespaces.
 				default:
 					return fmt.Errorf("unknown configuration key %s", key)
@@ -144,62 +177,42 @@ func validateFileConfigKeys(values map[string]string) error {
 	return nil
 }
 
-func parseFileValues(values map[string]string, groups ...string) (Config, error) {
-	_, explicit := values["DISCORD_GUILD_ID"]
-	return parseScope(func(name string) string { return values[name] }, explicit, groups...)
-}
-func parseScope(getenv func(string) string, guildConfigured bool, groups ...string) (Config, error) {
-	c := Config{Token: strings.TrimSpace(getenv("DISCORD_TOKEN")), GuildID: strings.TrimSpace(getenv("DISCORD_GUILD_ID")), DBPath: getenv("DB_PATH")}
-	var err error
-	if value := getenv("MULTI_GUILD"); value != "" {
-		c.MultiGuild, err = strconv.ParseBool(value)
-		if err != nil {
-			return c, fmt.Errorf("MULTI_GUILD must be true or false")
-		}
-	} else {
-		// A configured legacy guild keeps the old single-guild behavior.
-		// New token-only installs default to multi-guild.
-		c.MultiGuild = !guildConfigured
-		if guildConfigured && !Snowflake(c.GuildID) {
-			return c, ErrCredentials
+func validateRetiredGuildKeys(values map[string]string) error {
+	for _, key := range retiredGuildKeys {
+		if _, ok := values[key]; ok {
+			return retiredGuildKeyError(key)
 		}
 	}
+	return nil
+}
+
+func validateRetiredGuildEnvironment() error {
+	for _, key := range retiredGuildKeys {
+		if _, ok := os.LookupEnv(key); ok {
+			return retiredGuildKeyError(key)
+		}
+	}
+	return nil
+}
+
+func retiredGuildKeyError(key string) error {
+	return fmt.Errorf("%s is no longer supported; remove it from the environment and selected .env file. The bot now serves every guild invited with DISCORD_TOKEN", key)
+}
+
+func parseFileValues(values map[string]string) (Config, error) {
+	if err := validateRetiredGuildKeys(values); err != nil {
+		return Config{}, err
+	}
+	if err := validateDeniedModules(values); err != nil {
+		return Config{}, err
+	}
+	return parseScope(func(name string) string { return values[name] })
+}
+func parseScope(getenv func(string) string) (Config, error) {
+	c := Config{Token: strings.TrimSpace(getenv("DISCORD_TOKEN")), DBPath: getenv("DB_PATH")}
+	var err error
 	if c.Token == "" {
 		return c, ErrCredentials
-	}
-	if value := strings.TrimSpace(getenv("BOT_ALLOWED_GUILDS")); value != "" {
-		for _, id := range strings.Split(value, ",") {
-			id = strings.TrimSpace(id)
-			if !Snowflake(id) {
-				return c, fmt.Errorf("BOT_ALLOWED_GUILDS contains invalid guild ID")
-			}
-			c.AllowedGuilds = append(c.AllowedGuilds, id)
-		}
-	}
-	c.DeniedModules = make(map[string][]string)
-	if value := strings.TrimSpace(getenv("BOT_DENIED_MODULES")); value != "" {
-		for _, entry := range strings.Split(value, ",") {
-			parts := strings.Split(strings.TrimSpace(entry), ":")
-			if len(parts) != 2 || !Snowflake(parts[0]) || !validDeniedModule(parts[1], groups...) {
-				return c, fmt.Errorf("BOT_DENIED_MODULES entries must be GUILD_ID:module with valid IDs and modules")
-			}
-			c.DeniedModules[parts[0]] = append(c.DeniedModules[parts[0]], parts[1])
-		}
-	}
-	if !c.MultiGuild && !Snowflake(c.GuildID) {
-		return c, ErrCredentials
-	}
-	if !c.MultiGuild && len(c.AllowedGuilds) > 0 {
-		allowedLegacyGuild := false
-		for _, guild := range c.AllowedGuilds {
-			if guild == c.GuildID {
-				allowedLegacyGuild = true
-				break
-			}
-		}
-		if !allowedLegacyGuild {
-			return c, fmt.Errorf("BOT_ALLOWED_GUILDS must include DISCORD_GUILD_ID in single-guild mode")
-		}
 	}
 	if c.DBPath == "" {
 		c.DBPath = "data/bot.db"
@@ -236,37 +249,22 @@ func parseScope(getenv func(string) string, guildConfigured bool, groups ...stri
 		if err != nil {
 			return c, fmt.Errorf("GLOBAL_COMMANDS must be true or false")
 		}
-	} else if c.MultiGuild {
+	} else {
 		c.GlobalCommands = true
 	}
-	if c.MultiGuild && !c.GlobalCommands {
-		return c, fmt.Errorf("MULTI_GUILD=true requires GLOBAL_COMMANDS=true")
+	if !c.GlobalCommands {
+		return c, fmt.Errorf("GLOBAL_COMMANDS=false is unsupported; remove it or set it to true for public multi-guild commands")
 	}
+	if owner := strings.TrimSpace(getenv("BOT_OWNER_ID")); Snowflake(owner) {
+		c.BotOwnerID = owner
+	}
+	c.DashboardClientID = strings.TrimSpace(getenv("DASHBOARD_CLIENT_ID"))
+	c.DashboardClientSecret = strings.TrimSpace(getenv("DASHBOARD_CLIENT_SECRET"))
 	c.BotStatus = strings.TrimSpace(getenv("BOT_STATUS"))
 	if c.BotStatus == "" {
 		c.BotStatus = "/help"
 	}
 	return c, nil
-}
-
-func validDeniedModule(key string, groups ...string) bool {
-	if _, ok := guildmodule.Lookup(key); ok {
-		return true
-	}
-	switch key {
-	case "member_logs", "message_logs", "ticket_transcripts", "ticket_no_archive":
-		return true
-	default:
-		if key == "" || len(key) > 80 {
-			return false
-		}
-		for _, allowed := range groups {
-			if key == allowed {
-				return true
-			}
-		}
-		return false
-	}
 }
 
 func Snowflake(s string) bool {

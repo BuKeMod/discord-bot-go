@@ -1,70 +1,74 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"os"
 	"path/filepath"
-	"personal-discord-bot/internal/config"
-	"personal-discord-bot/internal/storage"
 	"strings"
 	"testing"
 )
 
-func TestOwnerLimitsAndLegacyMigration(t *testing.T) {
-	const a = "123456789012345678"
-	const b = "223456789012345678"
+func TestNormalStartupRejectsLegacyPolicyBeforeDiscord(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "bot.db")
-	env := filepath.Join(dir, "fixture.env")
-	load := func(extra string) (config.Config, error) {
-		if err := os.WriteFile(env, []byte("DISCORD_TOKEN=secret-value\n"+extra), 0600); err != nil {
+	path := filepath.Join(dir, "fixture.env")
+	for _, value := range []string{"", "123456789012345678:party"} {
+		if err := os.WriteFile(path, []byte("DISCORD_TOKEN=fixture\nBOT_DENIED_MODULES="+value+"\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		return config.LoadFile(env)
-	}
-	for _, bad := range []string{"DISCORD_GUILD_ID=", "DISCORD_GUILD_IDD=" + a, "MULTI_GUILD=false", "GLOBAL_COMMANDS=false", "BOT_ALLOWED_GUILDS=" + a + ",", "BOT_DENIED_MODULES=" + a + ":ticktes", "BOT_DENIED_MODULE=" + b + ":party", "DISCORD_GUILD_ID=" + a + "\nBOT_ALLOWED_GUILDS=" + b} {
-		if _, err := load(bad); err == nil || strings.Contains(err.Error(), "secret-value") {
-			t.Fatal("unsafe validation", bad)
+		err := runWithConsole(context.Background(), []string{"-env-file", path}, false, nil)
+		if err == nil || !strings.Contains(err.Error(), "policy set") {
+			t.Fatalf("startup should reject legacy policy before Discord access: %v", err)
 		}
 	}
-	ctx := t.Context()
-	open := func(extra string) *storage.Store {
-		cfg, err := load(extra)
-		if err != nil {
-			t.Fatal(err)
-		}
-		st, err := storage.Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		configureGuilds(st, cfg)
-		return st
-	}
-	st := open("DISCORD_GUILD_ID=" + a + "\nMESSAGE_LOGS_ENABLED=true")
-	if st.GuildAllowed(b) || !st.IsModuleEnabled(ctx, a, "ticket_transcripts") || !st.IsModuleEnabled(ctx, a, "message_logs") {
-		t.Fatal("legacy settings lost")
-	}
-	if err := st.SetModuleEnabled(ctx, a, "message_logs", false); err != nil {
+}
+
+func TestWizardRejectsLegacyPolicyBeforeTokenPrompt(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile(".env", []byte("BOT_DENIED_MODULES=\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Close(); err != nil {
+	prompted := false
+	err := runWithConsole(context.Background(), []string{"-setup"}, true, func(context.Context, bool) (string, error) {
+		prompted = true
+		return "fixture", nil
+	})
+	if err == nil || prompted || !strings.Contains(err.Error(), "policy set") {
+		t.Fatalf("wizard should stop before prompting: prompted=%t err=%v", prompted, err)
+	}
+}
+
+func TestOfflinePolicyCommandSetsAndVerifiesSQLiteRestriction(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bot.db")
+	missing := filepath.Join(t.TempDir(), "missing.db")
+	if err := runPolicyCommand(context.Background(), []string{"list", "-db", missing}, &bytes.Buffer{}); err == nil {
+		t.Fatal("policy list should require an existing database")
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("policy list created a database: %v", err)
+	}
+	args := []string{"set", "-db", path, "-actor", "123456789012345678", "-guild", "223456789012345678", "-group", "party", "-restricted", "true"}
+	var output bytes.Buffer
+	if err := runPolicyCommand(context.Background(), args, &output); err != nil {
 		t.Fatal(err)
 	}
-	for n := 0; n < 2; n++ {
-		st = open("BOT_ALLOWED_GUILDS=" + a + "," + b + "\nBOT_DENIED_MODULES=" + a + ":party," + a + ":roles," + b + ":logs\nMESSAGE_LOGS_ENABLED=true")
-		if st.GuildAllowed("foreign") || st.IsModuleEnabled(ctx, a, "message_logs") || st.IsModuleEnabled(ctx, b, "message_logs") {
-			t.Fatal("limits bypassed")
-		}
-		if st.IsModuleEnabled(ctx, b, "ticket_transcripts") {
-			t.Fatal("legacy ENV enabled transcripts in a newly invited guild")
-		}
-		if err := st.SetGuildModulesEnabled(ctx, a, true); err != nil {
-			t.Fatal(err)
-		}
-		if st.IsModuleEnabled(ctx, a, "roles") || st.IsModuleEnabled(ctx, a, "party") || !st.IsModuleEnabled(ctx, b, "party") {
-			t.Fatal("bulk bypassed limits")
-		}
-		if err := st.Close(); err != nil {
-			t.Fatal(err)
+	if !strings.Contains(output.String(), "previous=false new=true") {
+		t.Fatalf("missing change evidence: %s", output.String())
+	}
+	output.Reset()
+	if err := runPolicyCommand(context.Background(), args, &output); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "Verified current restriction=true") || !strings.Contains(output.String(), "no change was needed") {
+		t.Fatalf("repeat set should verify without creating a redundant change: %s", output.String())
+	}
+	output.Reset()
+	if err := runPolicyCommand(context.Background(), []string{"list", "-db", path, "-guild", "223456789012345678"}, &output); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"actor=123456789012345678", "group=party", "previous=false", "new=true"} {
+		if !strings.Contains(output.String(), want) {
+			t.Fatalf("missing %q in evidence: %s", want, output.String())
 		}
 	}
 }

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/bwmarrin/discordgo"
-	"personal-discord-bot/internal/config"
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/guildmodule"
 	"personal-discord-bot/internal/storage"
@@ -24,12 +23,11 @@ func moduleDisplayName(key string) string {
 
 type Handler struct {
 	Registry *feature.Registry
-	Config   config.Config
 	Store    *storage.Store
 }
 
 func (h *Handler) Handle(s *discordgo.Session, i *discordgo.InteractionCreate) {
-	if (!h.Config.MultiGuild && i.GuildID != h.Config.GuildID) || (h.Store != nil && !h.Store.GuildAllowed(i.GuildID)) {
+	if h.Store != nil && !h.Store.GuildAllowed(i.GuildID) {
 		return
 	}
 	if i.Member == nil || i.Member.User == nil {

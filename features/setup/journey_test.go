@@ -6,14 +6,14 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
-	modules "personal-discord-bot/features/Admin_module"
-	choose "personal-discord-bot/features/Fun_choose"
-	roll "personal-discord-bot/features/Fun_roll"
-	logs "personal-discord-bot/features/Logs_config"
-	ticket "personal-discord-bot/features/Utility_ticket"
+	modules "personal-discord-bot/features/admin_module"
+	choose "personal-discord-bot/features/fun_choose"
+	roll "personal-discord-bot/features/fun_roll"
 	"personal-discord-bot/features/help"
+	logs "personal-discord-bot/features/logs_config"
 	"personal-discord-bot/features/settings"
 	"personal-discord-bot/features/setup"
+	ticket "personal-discord-bot/features/utility_ticket"
 	"personal-discord-bot/features/welcome"
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/storage"
@@ -67,6 +67,17 @@ func TestAdminSetupJourney(t *testing.T) {
 		if !strings.Contains(reply, want) || !json.Valid([]byte(reply)) {
 			t.Fatalf("%s missing %s in %.500s", id, want, reply)
 		}
+		var response struct {
+			Data struct {
+				Components []json.RawMessage `json:"components"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(reply), &response); err != nil {
+			t.Fatal(err)
+		}
+		if count := len(response.Data.Components); count > 5 {
+			t.Fatalf("%s sent %d action rows, Discord accepts at most 5", id, count)
+		}
 	}
 	click("setup_home", "settings:welcome:home")
 	click("setup_settings", "settings:pick")
@@ -101,11 +112,11 @@ func TestAdminSetupJourney(t *testing.T) {
 	click("settings:ticket:copy_off", "ไม่ส่งสำเนา")
 	click("settings:ticket:policy_page", "settings:ticket:home")
 	click("settings:ticket:no_archive", "ยืนยัน")
-	if st.IsModuleEnabled(ctx, "g", "ticket_no_archive") {
+	if c, err := st.GetTicketConfig(ctx, "g"); err != nil || c.ArchivePolicy != "unconfigured" {
 		t.Fatal("unsafe default")
 	}
-	click("settings:ticket:confirm_delete_policy", "ลบห้องถาวร")
-	click("settings:ticket:archive", "เก็บประวัติก่อนปิด")
+	click("settings:ticket:confirm_delete_policy", "ลบห้องโดยไม่เก็บประวัติ")
+	click("settings:ticket:policy_channel", "เก็บประวัติในห้องส่วนตัว")
 	click("setup_doctor", "settings:ticket:start")
 	click("setup_module", "module_toggle_select")
 	click("setup_repair", "setup_home")
@@ -119,7 +130,7 @@ func TestAdminSetupJourney(t *testing.T) {
 	}
 	admin = 0
 	click("settings:ticket:confirm_delete_policy", "Administrator")
-	if st.IsModuleEnabled(ctx, "g", "ticket_no_archive") {
+	if c, err := st.GetTicketConfig(ctx, "g"); err != nil || c.ArchivePolicy != "channel" {
 		t.Fatal("revoked privileges ignored")
 	}
 }

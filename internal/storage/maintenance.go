@@ -20,16 +20,22 @@ const (
 // BackupDatabase creates a consistent SQLite snapshot at outPath. VACUUM INTO
 // reads through SQLite, so committed pages in the WAL are included.
 func BackupDatabase(dbPath, outPath string) error {
-	if err := validateDistinctPaths(dbPath, outPath); err != nil {
+	if err := validateBackupPaths(dbPath, outPath); err != nil {
 		return err
 	}
-	info, err := os.Stat(dbPath)
+	db, err := openDatabaseFile(dbPath, "rw")
 	if err != nil {
-		return fmt.Errorf("open database for backup: %w", err)
+		return err
 	}
-	if info.Size() == 0 {
-		return errors.New("source database is empty")
+	db.SetMaxOpenConns(1)
+	defer db.Close()
+	if _, err := db.Exec("PRAGMA busy_timeout=5000"); err != nil {
+		return err
 	}
+	return snapshot(db, outPath)
+}
+
+func snapshot(db *sql.DB, outPath string) error {
 	if err := requireUnusedDatabasePath(outPath); err != nil {
 		return err
 	}
@@ -47,15 +53,6 @@ func BackupDatabase(dbPath, outPath string) error {
 	}
 	defer os.Remove(stagePath)
 
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		return err
-	}
-	db.SetMaxOpenConns(1)
-	defer db.Close()
-	if _, err := db.Exec("PRAGMA busy_timeout=5000"); err != nil {
-		return err
-	}
 	if err := integrityCheck(db); err != nil {
 		return fmt.Errorf("source database integrity check: %w", err)
 	}
@@ -151,9 +148,16 @@ func PrunePreMigrationSnapshots(dbPath string, now time.Time) error {
 	return nil
 }
 
-func validateDistinctPaths(source, destination string) error {
+func validateBackupPaths(source, destination string) error {
 	if strings.TrimSpace(source) == "" || strings.TrimSpace(destination) == "" {
 		return errors.New("source and destination paths are required")
+	}
+	info, err := os.Stat(source)
+	if err != nil {
+		return fmt.Errorf("open database for backup: %w", err)
+	}
+	if info.Size() == 0 {
+		return errors.New("source database is empty")
 	}
 	sourceAbs, err := filepath.Abs(source)
 	if err != nil {
@@ -165,6 +169,14 @@ func validateDistinctPaths(source, destination string) error {
 	}
 	if strings.EqualFold(filepath.Clean(sourceAbs), filepath.Clean(destinationAbs)) {
 		return errors.New("source and destination must be different paths")
+	}
+	// SQLite may discard these files on checkpoint or close. Reserve the
+	// suffixes even through directory aliases and Windows path normalization.
+	name := strings.ToLower(strings.TrimRight(filepath.Base(destinationAbs), " ."))
+	for _, suffix := range []string{"-journal", "-wal", "-shm"} {
+		if strings.HasSuffix(name, suffix) {
+			return errors.New("SQLite sidecar cannot be a backup or restore destination")
+		}
 	}
 	return nil
 }
@@ -181,11 +193,27 @@ func requireUnusedDatabasePath(path string) error {
 }
 
 func openReadOnly(path string) (*sql.DB, error) {
+	return openDatabaseFile(path, "ro")
+}
+
+func openDatabaseFile(path, mode string) (*sql.DB, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
-	dsn := "file:" + url.PathEscape(filepath.ToSlash(abs)) + "?mode=ro"
+	// A lexical clean of link/../file can select a different database on Unix.
+	if strings.Contains(filepath.ToSlash(path), "../") && filepath.Clean(path) != path {
+		parent, _ := filepath.Split(path)
+		original, err := os.Stat(parent)
+		if err != nil {
+			return nil, err
+		}
+		target, err := os.Stat(filepath.Dir(abs))
+		if err != nil || !os.SameFile(original, target) {
+			return nil, fmt.Errorf("ambiguous database path %q", path)
+		}
+	}
+	dsn := "file:" + url.PathEscape(filepath.ToSlash(abs)) + "?mode=" + mode
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err

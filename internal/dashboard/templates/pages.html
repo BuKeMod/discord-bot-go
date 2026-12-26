@@ -1,0 +1,194 @@
+{{define "header"}}
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Bot Dashboard</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <a href="/">Bot Dashboard</a>
+  {{if .CSRF}}
+  <form method="post" action="/logout">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button>ออกจากระบบ</button>
+  </form>
+  {{end}}
+</header>
+<main>
+  {{if .Guild}}
+  <nav>
+    <a href="/">เซิร์ฟเวอร์</a>
+    <a href="/guild/{{.Guild}}/overview">ภาพรวม</a>
+    <a href="/guild/{{.Guild}}/modules">ระบบ</a>
+    {{if .WelcomeAllowed}}<a href="/guild/{{.Guild}}/welcome">ต้อนรับ</a>{{end}}
+  </nav>
+  {{end}}
+{{end}}
+
+{{define "footer"}}</main></body></html>{{end}}
+
+{{define "login"}}
+{{template "header" .}}
+<h1>จัดการบอท</h1>
+<p>เข้าสู่ระบบด้วย Discord เพื่อจัดการเซิร์ฟเวอร์ที่คุณเป็นผู้ดูแล</p>
+<a class="button" href="/login">เข้าสู่ระบบด้วย Discord</a>
+{{template "footer" .}}
+{{end}}
+
+{{define "owner"}}
+{{template "header" .}}
+<h1>Owner Dashboard</h1>
+<form method="get" action="/owner"><label>รหัสเซิร์ฟเวอร์ <input name="guild" value="{{.OwnerGuild}}" required pattern="[0-9]{17,20}"></label><button>โหลดเซิร์ฟเวอร์</button></form>
+{{if .OwnerGuild}}
+<h2>ข้อจำกัดของเซิร์ฟเวอร์ {{.OwnerGuild}}</h2>
+{{range .OwnerGroups}}
+<article><strong>{{.Name}}</strong><p>{{.Description}}</p><p>สถานะข้อจำกัด: {{if .Restriction.Direct}}จำกัดโดยเจ้าของบอท{{else if .Restriction.Inherited}}จำกัดผ่านกลุ่มหลัก{{else}}ไม่จำกัด{{end}}</p>
+<form method="post" action="/owner"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="guild" value="{{$.OwnerGuild}}"><input type="hidden" name="group" value="{{.Key}}"><input type="hidden" name="restricted" value="{{if .Restriction.Direct}}false{{else}}true{{end}}"><button>{{if .Restriction.Direct}}ยกเลิกข้อจำกัด{{else}}จำกัด{{end}}</button></form></article>
+{{end}}
+{{end}}
+<p>คุณเข้าสู่ระบบด้วยบัญชีเจ้าของบอทแล้ว</p>
+<h2>Restriction history</h2>
+<table><thead><tr><th>Time (UTC)</th><th>Actor</th><th>Guild</th><th>Group</th><th>Previous</th><th>New</th></tr></thead><tbody>
+{{range .OwnerAudit}}<tr><td>{{.ChangedAt}}</td><td>{{.Actor}}</td><td>{{.Guild}}</td><td>{{.Group}}</td><td>{{if .WasRestricted}}Restricted{{else}}Allowed{{end}}</td><td>{{if .IsRestricted}}Restricted{{else}}Allowed{{end}}</td></tr>{{else}}<tr><td colspan="6">No restriction changes recorded.</td></tr>{{end}}
+</tbody></table>
+{{template "footer" .}}
+{{end}}
+
+{{define "home"}}
+{{template "header" .}}
+{{if .BotOwner}}<a class="button" href="/owner">Owner Dashboard</a>{{end}}
+<h1>เลือกเซิร์ฟเวอร์</h1>
+<p>แสดงเซิร์ฟเวอร์ที่บอทเข้าถึงได้และคุณมีสิทธิ์ Administrator</p>
+{{range .Guilds}}
+<article><a href="/guild/{{.ID}}/overview">{{.Name}}</a></article>
+{{else}}
+<p>ไม่พบเซิร์ฟเวอร์ที่จัดการได้ ตรวจสอบสิทธิ์และว่าบอทอยู่ในเซิร์ฟเวอร์</p>
+{{end}}
+{{template "footer" .}}
+{{end}}
+
+{{define "overview"}}
+{{template "header" .}}
+<h1>ภาพรวม</h1>
+<article>สถานะบอท: <strong>{{.Ready}}</strong></article>
+{{if .Warning}}<article class="warning">{{.Warning}}</article>{{end}}
+{{if .WelcomeAllowed}}<p>ห้องต้อนรับ: {{if .Welcome.Channel}}{{.Welcome.Channel}}{{else}}ยังไม่ได้ตั้งค่า{{end}}</p>{{end}}
+<h2>ความพร้อมของระบบ</h2>
+<form method="get"><button name="refresh" value="1">ตรวจอีกครั้ง</button></form>
+{{range .Reports}}
+<article><strong>{{.Name}}</strong> · {{.State}}<p>{{.Detail}}</p></article>
+{{else}}
+<p>ไม่มีรายงานความพร้อม</p>
+{{end}}
+{{template "footer" .}}
+{{end}}
+
+{{define "modules"}}
+{{template "header" .}}
+<h1>ระบบของบอท</h1>
+<form method="get" id="module-filter">
+  <label>ค้นหา <input name="search" value="{{.Filter.Search}}" placeholder="ตรงอย่างน้อยหนึ่งคำ"></label>
+  <label>หมวด <input name="category" value="{{.Filter.Category}}"></label>
+  <label>สถานะ <select name="status">
+    <option value="">ทั้งหมด</option>
+    <option value="enabled" {{if eq .Filter.Status "enabled"}}selected{{end}}>เปิดอยู่</option>
+    <option value="disabled" {{if eq .Filter.Status "disabled"}}selected{{end}}>ปิดอยู่</option>
+    <option value="restricted" {{if eq .Filter.Status "restricted"}}selected{{end}}>จำกัดโดยเจ้าของบอท (Restricted)</option>
+  </select></label>
+  <button>ค้นหา</button>
+</form>
+<p>พบ {{.Total}} กลุ่ม · หน้า {{.Number}}/{{.Pages}}</p>
+<form method="post">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="bulk_action" value="preview">
+  <input type="hidden" name="search" value="{{.Filter.Search}}">
+  <input type="hidden" name="category" value="{{.Filter.Category}}">
+  <input type="hidden" name="status" value="{{.Filter.Status}}">
+  <button name="target" value="true">เปิดทุกกลุ่มที่กรองได้</button>
+  <button name="target" value="false">ปิดทุกกลุ่มที่กรองได้</button>
+</form>
+<form method="get">
+  <input type="hidden" name="search" value="{{.Filter.Search}}">
+  <input type="hidden" name="category" value="{{.Filter.Category}}">
+  <input type="hidden" name="status" value="{{.Filter.Status}}">
+  <input type="hidden" name="page" value="{{.Number}}">
+  <button name="refresh" value="1">ตรวจความพร้อมหน้านี้อีกครั้ง</button>
+</form>
+<p>การปิดระบบอาจหยุดคำสั่งและงานที่กำลังทำอยู่ รวมถึง Ticket ที่ยังเปิด</p>
+{{range .Modules}}
+<article>
+  <h2>{{.Name}}</h2>
+  <p>ความพร้อม: <strong>{{.Readiness}}</strong>{{if not .Allowed}} · ติดต่อเจ้าของบอท{{else if not .Enabled}} · เปิดกลุ่มเพื่อใช้งาน{{end}}</p>
+  {{with .Match}}<p>ตรงกับ{{.}}</p>{{end}}
+  {{with .HelpHeading}}<small>หมวด {{.}}</small>{{end}}
+  {{if .Members}}
+  <details open><summary>ฟีเจอร์ในกลุ่ม</summary>
+    {{$reports := .Reports}}
+    <ul>{{range .Members}}<li>{{.Name}}{{with .Description}} — {{.}}{{end}}{{with index $reports .ID}} · {{.State}} — {{.Detail}}{{end}}</li>{{end}}</ul>
+  </details>
+  {{end}}
+  {{range $index, $item := .Switches}}
+  {{if $index}}<h3>{{.Name}}</h3>{{end}}
+  <p>{{.Description}}</p>
+  {{if .Allowed}}
+  <p>ตั้งค่าไว้: {{if .Enabled}}เปิด{{else}}ปิด{{end}} · การทำงาน: {{.EffectiveText}}{{if or $index .Enabled}} · {{.State}}{{end}}
+    {{if eq .State "Suspended"}} — พักไว้จนกว่าจะเปิดกลุ่มหลัก{{end}}</p>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="module" value="{{.Key}}">
+    <input type="hidden" name="version" value="{{.Version}}">
+    <input type="hidden" name="enabled" value="{{if .Enabled}}false{{else}}true{{end}}">
+    {{if .Enabled}}<label><input type="checkbox" name="confirm" value="yes" required> ยืนยันปิดระบบนี้</label>{{end}}
+    <button>{{if .Enabled}}ปิด{{else}}เปิด{{end}}</button>
+  </form>
+  {{else}}
+  <p>จำกัดโดยเจ้าของบอท</p>
+  {{end}}
+  {{end}}
+</article>
+{{end}}
+{{if gt .Number 1}}<button form="module-filter" name="page" value="{{.Prev}}">ก่อนหน้า</button>{{end}}
+{{if lt .Number .Pages}}<button form="module-filter" name="page" value="{{.Next}}">ถัดไป</button>{{end}}
+{{template "footer" .}}
+{{end}}
+
+{{define "bulk-preview"}}
+{{template "header" .}}
+<h1>ตรวจผลก่อนยืนยัน</h1>
+<p>คำค้นหา: {{if .Filter.Search}}{{.Filter.Search}}{{else}}ไม่มี{{end}} · หมวด: {{if .Filter.Category}}{{.Filter.Category}}{{else}}ทั้งหมด{{end}} · สถานะ: {{if .Filter.Status}}{{.Filter.Status}}{{else}}ทั้งหมด{{end}}</p>
+<p>พบ {{.Bulk.Matched}} · จะเปลี่ยน {{.Bulk.Changing}} · อยู่ในสถานะเป้าหมายแล้ว {{.Bulk.Already}} · ถูกยกเว้น {{.Bulk.Excluded}}</p>
+<ul>{{range .Bulk.Changes}}<li>{{.Name}}</li>{{else}}<li>ไม่มีกลุ่มที่จะเปลี่ยน</li>{{end}}</ul>
+{{if .BulkTarget}}<p>การเปิดกลุ่มอาจทำให้การเก็บข้อมูลที่เคยอนุญาตไว้กลับมาทำงาน ค่า opt-in ของสมาชิกยังคงเดิม</p>{{if .BulkEffects}}<p>ตัวเลือกที่เปิดไว้และจะกลับมาทำงานเมื่อเปิดกลุ่ม Logs:</p><ul>{{range .BulkEffects}}<li>{{.}}</li>{{end}}</ul>{{end}}{{else}}<p>การปิดกลุ่มจะหยุด session ที่กำลังทำงาน</p>{{end}}
+<form method="post">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="bulk_action" value="confirm">
+  <input type="hidden" name="preview" value="{{.BulkToken}}">
+  <button>ยืนยัน</button>
+</form>
+<p><a href="/guild/{{.Guild}}/modules">กลับไปตรวจระบบ</a></p>
+{{template "footer" .}}
+{{end}}
+
+{{define "welcome"}}
+{{template "header" .}}
+<h1>ต้อนรับสมาชิก</h1>
+{{if .Warning}}<p class="warning">{{.Warning}}</p>{{end}}
+<form method="post">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="old_channel" value="{{.Welcome.Channel}}">
+  <input type="hidden" name="old_message" value="{{.Welcome.Message}}">
+  <label>ห้องข้อความ
+    <select name="channel" required>
+      <option value="">เลือกห้อง</option>
+      {{range .Channels}}<option value="{{.ID}}" {{if eq .ID $.Welcome.Channel}}selected{{end}}>{{.Name}}</option>{{end}}
+    </select>
+  </label>
+  <label>ข้อความ <textarea name="message" maxlength="1500" rows="5">{{.Welcome.Message}}</textarea></label>
+  <p>ใช้ {user} แทนสมาชิก และ {server} แทนชื่อเซิร์ฟเวอร์ หากเว้นว่างจะใช้ข้อความเริ่มต้น</p>
+  <button>บันทึก</button>
+</form>
+{{template "footer" .}}
+{{end}}

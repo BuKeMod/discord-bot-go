@@ -104,6 +104,7 @@ def verify(folder):
     sums = (folder / "SHA256SUMS").read_text().splitlines()
     require(len(sums) == 12, "expected checksums for six archives and six binaries")
     expected_files = {"SHA256SUMS"}
+    native_count = 0
     cpu = platform.machine().lower()
     native_arch = {"amd64": "amd64", "x86_64": "amd64", "arm64": "arm64",
                    "aarch64": "arm64"}.get(cpu)
@@ -143,6 +144,7 @@ def verify(folder):
                 check_binary(exe.read_bytes(), system, arch)
                 native = system == platform.system().lower() and arch == native_arch
                 if native:
+                    native_count += 1
                     result = subprocess.check_output([exe, "-version"], cwd=root, timeout=15)
                     require(result.startswith(f"discord-bot {version} ({system}/{arch},".encode()), "wrong version")
                     (root / "fixture.env").write_text("DISCORD_TOKEN=fixture\n")
@@ -156,6 +158,8 @@ def verify(folder):
                             f"check command names in usage.md: {documented - commands}")
                     check_maintenance(exe, root)
                 print(filename, "native OK" if native else "archive OK")
+    require(native_count == 1,
+            f"expected one native package execution, got {native_count} for {platform.system()}/{platform.machine()}")
     require({p.name for p in folder.iterdir()} == expected_files, "unexpected release files")
 
 

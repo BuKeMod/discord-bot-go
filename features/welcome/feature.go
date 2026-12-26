@@ -2,10 +2,12 @@ package welcome
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/bwmarrin/discordgo"
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/featureutil"
+	"personal-discord-bot/internal/guildsettings"
 	"personal-discord-bot/internal/storage"
 )
 
@@ -23,11 +25,7 @@ func New(d feature.Dependencies) feature.Module {
 	}}}}
 	if d.Config.WelcomeEnabled || d.Config.MemberLogsEnabled {
 		m.Intents = discordgo.IntentsGuildMembers
-		welcomeGuild := d.Config.GuildID
-		if d.Config.MultiGuild {
-			welcomeGuild = ""
-		}
-		m.MemberAdd = Welcome(d.Store, welcomeGuild)
+		m.MemberAdd = Welcome(d.Store, "")
 	}
 	return m
 }
@@ -41,7 +39,11 @@ func (h *handler) configure(ctx context.Context, s *discordgo.Session, guild str
 		}
 		return fmt.Sprintf("%s\nห้อง · %s\nข้อความ · %s", state, featureutil.ChannelLabel(w.Channel), w.Message), err
 	case "disable":
-		return "ปิดการต้อนรับแล้ว", h.Store.SetWelcome(ctx, guild, storage.Welcome{})
+		err := h.Store.SetWelcome(ctx, guild, storage.Welcome{})
+		if err == nil {
+			feature.CurrentRegistry(ctx).InvalidateHealth(guild, "welcome")
+		}
+		return "ปิดการต้อนรับแล้ว", err
 	case "set":
 		if !h.Config.WelcomeEnabled && !h.Config.MemberLogsEnabled {
 			return "ให้เจ้าของบอทเปิด Server Members Intent แล้วเริ่มบอทใหม่", nil
@@ -49,26 +51,17 @@ func (h *handler) configure(ctx context.Context, s *discordgo.Session, guild str
 		if o["channel"] == "" {
 			return "กรุณาเลือกห้องต้อนรับ", nil
 		}
-		c, err := s.Channel(o["channel"], discordgo.WithContext(ctx))
-		if err != nil {
-			return "", err
-		}
-		if c.GuildID != guild || c.Type != discordgo.ChannelTypeGuildText {
+		err := guildsettings.SetWelcome(ctx, h.Store, s, h.BotID, guild, o["channel"], o["message"])
+		if errors.Is(err, guildsettings.ErrWelcomeChannel) {
 			return "เลือกห้องข้อความ ในเซิร์ฟเวอร์นี้", nil
 		}
-		needed := int64(discordgo.PermissionViewChannel | discordgo.PermissionSendMessages)
-		ok, err := featureutil.BotHasChannelPermissions(ctx, s, guild, h.BotID, c, needed)
-		if err != nil {
-			return "", err
-		}
-		if !ok {
+		if errors.Is(err, guildsettings.ErrWelcomePermissions) {
 			return "บอทต้องมี View Channel และ Send Messages ในห้องนี้", nil
 		}
-		message := o["message"]
-		if message == "" {
-			message = "ยินดีต้อนรับ {user} เข้าสู่ {server}!"
+		if err == nil {
+			feature.CurrentRegistry(ctx).InvalidateHealth(guild, "welcome")
 		}
-		return "บันทึกการต้อนรับแล้ว", h.Store.SetWelcome(ctx, guild, storage.Welcome{Channel: c.ID, Message: message})
+		return "บันทึกการต้อนรับแล้ว", err
 	}
 	return "กรุณาเลือกการทำงานอีกครั้ง", nil
 }

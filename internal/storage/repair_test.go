@@ -50,7 +50,7 @@ func TestRepairOnlyChangesPreviewedSetting(t *testing.T) {
 		t.Fatal(w, err)
 	}
 	for _, g := range []string{"a", "b"} {
-		want := TicketConfig{Category: "category", SupportRole: "role", CategoryID: "category", SupportRoleID: "role", ArchivePolicy: "archive", TicketCounter: 1}
+		want := TicketConfig{Category: "category", SupportRole: "role", CategoryID: "category", SupportRoleID: "role", ArchivePolicy: "unconfigured", TicketCounter: 1}
 		if g == "a" {
 			want.Category, want.CategoryID = "other", "other"
 			want.SupportRole, want.SupportRoleID = "support", "support"

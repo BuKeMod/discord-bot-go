@@ -18,6 +18,7 @@ import (
 	"personal-discord-bot/features"
 	"personal-discord-bot/internal/commands"
 	"personal-discord-bot/internal/config"
+	"personal-discord-bot/internal/dashboard"
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/guildmodule"
 	"personal-discord-bot/internal/storage"
@@ -28,6 +29,12 @@ func run(ctx context.Context, args []string) error {
 }
 
 func runWithConsole(ctx context.Context, args []string, tty bool, read func(context.Context, bool) (string, error)) error {
+	if len(args) > 0 && args[0] == "reset" {
+		return databaseReset(ctx, args[1:])
+	}
+	if len(args) > 0 && args[0] == "status" {
+		return databaseStatus(args[1:], os.Stdout)
+	}
 	if len(args) > 0 && (args[0] == "backup" || args[0] == "restore") {
 		if err := databaseMaintenance(args); err != nil {
 			return err
@@ -35,8 +42,15 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 		fmt.Println("ตรวจสอบและบันทึกฐานข้อมูลเรียบร้อยแล้ว")
 		return nil
 	}
+	if len(args) > 0 && args[0] == "policy" {
+		return runPolicyCommand(ctx, args[1:], os.Stdout)
+	}
 	flags := flag.NewFlagSet("discord-bot", flag.ContinueOnError)
 	flags.Usage = func() {
+		fmt.Fprintln(flags.Output(), "discord-bot status -db PATH")
+		fmt.Fprintln(flags.Output(), "discord-bot reset -db PATH -backup NEW_PATH -confirm RESET")
+		fmt.Fprintln(flags.Output(), "discord-bot policy set -db PATH -actor OWNER_ID -guild GUILD_ID -group GROUP_KEY -restricted true|false")
+		fmt.Fprintln(flags.Output(), "discord-bot policy list -db PATH [-guild GUILD_ID]")
 		fmt.Fprintln(flags.Output(), "discord-bot [--data-dir PATH] [options]\ndiscord-bot update [BINARY SHA256SUMS]\ndiscord-bot rollback --yes\ndiscord-bot backup -db PATH -out PATH\ndiscord-bot restore -from PATH -out PATH")
 		flags.PrintDefaults()
 	}
@@ -45,6 +59,8 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	probeDB := flags.String("probe-db", "", "Test a disposable database copy with -doctor")
 	health := flags.Bool("health", false, "Check readiness of the running local bot")
 	serveReadiness := flags.Bool("serve-health", false, "Serve readiness on 127.0.0.1:8765")
+	serveDashboard := flags.Bool("dashboard", false, "Serve the dashboard on localhost (requires Discord OAuth credentials)")
+	dashboardPort := flags.Int("dashboard-port", 8080, "Local dashboard port")
 	version := flags.Bool("version", false, "Show build version and platform")
 	preview := flags.Bool("plan", false, "Preview Discord command changes without writing")
 	prune := flags.Bool("prune", false, "Delete obsolete slash commands in the target scope during sync")
@@ -92,18 +108,23 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	if *probeDB != "" && ((!*doctor && !*check) || *envFile == "") {
 		return errors.New("-probe-db requires -check or -doctor and -env-file")
 	}
+	if *wizard {
+		if err := config.RejectDeniedModuleSource(".env"); err != nil {
+			return err
+		}
+	}
 	var save func() error
 	var c config.Config
 	var err error
 	if *wizard {
 		c, save, err = setup(ctx, read)
 	} else if *envFile == "" {
-		c, err = config.LoadWithGroups(configuredFeatureGroups())
+		c, err = config.Load()
 		if errors.Is(err, config.ErrCredentials) && canSetup && *syncCommands {
 			c, save, err = setup(ctx, read)
 		}
 	} else {
-		c, err = config.LoadFileWithGroups(*envFile, configuredFeatureGroups())
+		c, err = config.LoadFile(*envFile)
 	}
 	for _, name := range c.Warnings {
 		slog.Warn("ไม่รู้จักชื่อ ENV ตรวจการสะกด", "name", name)
@@ -116,8 +137,8 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 		if (*clearGlobal && globalScope) || (*clearGuild && !globalScope) {
 			return errors.New("cannot clear the target scope")
 		}
-		if (!globalScope || *clearGuild) && !config.Snowflake(c.GuildID) {
-			return errors.New("guild sync requires a valid DISCORD_GUILD_ID")
+		if *clearGuild {
+			return errors.New("guild command cleanup requires a guild-specific configuration, which public multi-guild mode does not use")
 		}
 	}
 	if *check || *doctor {
@@ -150,7 +171,7 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 		showIntents(intents)
 		slog.Info("ค่าจาก ENV ใช้เริ่มต้นเท่านั้น บอทตรวจสิทธิ์ Intent จาก Discord เมื่อเปิดระบบ")
 		slog.Info("local configuration is valid",
-			"scope", scope, "guild", c.GuildID, "db_path", c.DBPath, "commands", names,
+			"scope", scope, "db_path", c.DBPath, "commands", names,
 			"requires_server_members_intent", intents&discordgo.IntentsGuildMembers != 0,
 			"requires_message_content_intent", intents&discordgo.IntentsMessageContent != 0)
 		if *check {
@@ -180,18 +201,7 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 		return discordError(err, "ยืนยันตัวตนกับ Discord")
 	}
 	if *doctor || save != nil {
-		if !c.MultiGuild {
-			guild, err := s.Guild(c.GuildID, discordgo.WithContext(ctx))
-			if err != nil {
-				return discordError(err, "ตรวจ Server ID")
-			}
-			if guild.ID != c.GuildID {
-				return errors.New("Server ID ไม่ตรงกับข้อมูลจาก Discord")
-			}
-			slog.Info("Discord guild accessible", "guild", guild.ID)
-		} else {
-			slog.Info("MULTI_GUILD เปิดอยู่ ข้ามการตรวจรายเซิร์ฟเวอร์")
-		}
+		slog.Info("public multi-guild scope selected")
 		if save != nil {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -208,6 +218,9 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 				}
 			}
 		}
+	}
+	if *serveDashboard && (c.DashboardClientID != me.ID || c.DashboardClientSecret == "" || *dashboardPort < 1 || *dashboardPort > 65535) {
+		return errors.New("dashboard requires DASHBOARD_CLIENT_ID matching the bot application ID, DASHBOARD_CLIENT_SECRET and a valid port")
 	}
 	slog.Info("authenticated as", "bot_username", me.Username, "bot_id", me.ID)
 	if *doctor {
@@ -233,17 +246,17 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 		return nil
 	}
 	if *listCmds {
-		return commands.ListCommands(s, me.ID, c.GuildID)
+		return commands.ListCommands(s, me.ID, "")
 	}
 	if *clearAll {
-		return commands.ClearAll(s, me.ID, c.GuildID)
+		return commands.ClearAll(s, me.ID, "")
 	}
 	if *clearGlobal && !*register && !*syncCommands && !*preview {
 		return commands.ClearGlobal(s, me.ID)
 	}
 	registerCommands := func(registry *feature.Registry) error {
-		return commands.Sync(s, me.ID, c.GuildID, registry, commands.SyncOptions{
-			Global: *global || c.GlobalCommands, Preview: *preview, Prune: *prune, ClearGlobal: *clearGlobal, ClearGuild: *clearGuild,
+		return commands.Sync(s, me.ID, "", registry, commands.SyncOptions{
+			Global: true, Preview: *preview, Prune: *prune, ClearGlobal: *clearGlobal, ClearGuild: false,
 		})
 	}
 	if *register || *preview {
@@ -258,7 +271,6 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 		return err
 	}
 	defer store.Close()
-	configureGuilds(store, c)
 	c = runtimeConfig(ctx, s, c)
 	registry, err := features.New(feature.Dependencies{Config: c, Store: store, BotID: me.ID})
 	if err != nil {
@@ -280,7 +292,7 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	defer registry.Stop()
 	s.Identify.Intents = registry.Intents()
 	s.State.TrackVoice = s.Identify.Intents&discordgo.IntentsGuildVoiceStates != 0
-	h := &commands.Handler{Registry: registry, Config: c, Store: store}
+	h := &commands.Handler{Registry: registry, Store: store}
 	events := newGate("events", 16, 64)
 	interactions := newGate("interactions", 8, 8)
 	stopWork := func() {
@@ -369,6 +381,18 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	if *syncCommands {
 		err = registerCommands(registry)
 	}
+	var dashboardServer *http.Server
+	if err == nil && *serveDashboard {
+		var app *dashboard.Server
+		app, err = dashboard.New(dashboard.Config{ClientID: c.DashboardClientID, ClientSecret: c.DashboardClientSecret, Port: *dashboardPort, BotID: me.ID, BotConfig: c, Ready: func(ctx context.Context) error { return readiness(ctx, store.SQL(), monitor.ready) }}, s, store, registry)
+		if err == nil {
+			dashboardServer, err = app.Listen()
+			if err == nil {
+				defer dashboardServer.Close()
+				slog.Info("local dashboard started", "address", fmt.Sprintf("http://127.0.0.1:%d", *dashboardPort))
+			}
+		}
+	}
 	if err == nil {
 		if *serveReadiness {
 			var server *http.Server
@@ -390,30 +414,15 @@ func runWithConsole(ctx context.Context, args []string, tty bool, read func(cont
 	if tty {
 		fmt.Println("บอทพร้อมแล้ว ลอง /ping ใน Discord กด Ctrl+C เพื่อหยุด")
 	}
-	slog.Info("bot started", "multi_guild", c.MultiGuild, "guild", c.GuildID, "members_intent", c.WelcomeEnabled)
+	slog.Info("bot started", "scope", "public multi-guild", "members_intent", c.WelcomeEnabled)
 	<-ctx.Done()
 	slog.Info("shutting down")
+	if dashboardServer != nil {
+		_ = dashboardServer.Close()
+	}
 	stopWork()
 	registry.Stop()
 	return s.Close()
-}
-
-func configuredFeatureGroups() []string {
-	r, err := features.New(feature.Dependencies{})
-	if err != nil {
-		return nil
-	}
-	seen := map[string]bool{}
-	for _, m := range r.Catalog() {
-		if m.Group != "" && !m.AlwaysEnabled {
-			seen[m.Group] = true
-		}
-	}
-	groups := make([]string, 0, len(seen))
-	for key := range seen {
-		groups = append(groups, key)
-	}
-	return groups
 }
 
 func notifyReady() error {
@@ -444,23 +453,6 @@ func main() {
 		}
 		os.Exit(1)
 	}
-}
-
-// Apply owner limits before starting any feature, including recovery workers.
-func configureGuilds(store *storage.Store, c config.Config) {
-	allowed := c.AllowedGuilds
-	configure := store.ConfigureMultiGuilds
-	if !c.MultiGuild {
-		allowed = []string{c.GuildID}
-		configure = store.ConfigureGuilds
-	}
-	configure(allowed, c.DeniedModules, map[string]bool{
-		"welcome":            c.WelcomeEnabled,
-		"roles":              false, // v1.0.0 also required explicit guild opt-in.
-		"member_logs":        c.MemberLogsEnabled,
-		"message_logs":       c.MessageLogsEnabled,
-		"ticket_transcripts": c.HasMessageContent(),
-	})
 }
 
 // Discord application flags describe available gateway capabilities. They

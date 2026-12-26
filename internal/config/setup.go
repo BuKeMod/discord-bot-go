@@ -10,28 +10,18 @@ import (
 	"github.com/joho/godotenv"
 )
 
-var credentialLine = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?DISCORD_(?:TOKEN|GUILD_ID)[ \t]*[=:][^\n]*\n?`)
 var tokenLine = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?DISCORD_TOKEN[ \t]*[=:][^\n]*\n?`)
 var tokenPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
-// PrepareSetup stages single-server settings in memory. Commit only after Discord accepts them.
-func PrepareSetup(token, guild string) (Config, func() error, error) {
-	if !tokenPattern.MatchString(token) || !Snowflake(guild) {
-		return Config{}, nil, ErrCredentials
-	}
-	return prepareTokenSetup(token, guild)
-}
-
-// PrepareTokenSetup stages a token update while preserving the existing server scope.
-// New installs without a legacy guild ID use the token-only multi-guild defaults.
+// PrepareTokenSetup stages a token update without changing other settings.
 func PrepareTokenSetup(token string) (Config, func() error, error) {
 	if !tokenPattern.MatchString(token) {
 		return Config{}, nil, ErrCredentials
 	}
-	return prepareTokenSetup(token, "")
+	return prepareTokenSetup(token)
 }
 
-func prepareTokenSetup(token, legacyGuild string) (Config, func() error, error) {
+func prepareTokenSetup(token string) (Config, func() error, error) {
 	if info, err := os.Lstat(".env"); err == nil && (!info.Mode().IsRegular() || info.Mode().Perm()&0200 == 0) {
 		return Config{}, nil, errors.New(".env ต้องเป็นไฟล์ปกติที่เขียนได้")
 	}
@@ -43,15 +33,20 @@ func prepareTokenSetup(token, legacyGuild string) (Config, func() error, error) 
 	if err != nil {
 		return Config{}, nil, errors.New("ตรวจรูปแบบ .env ก่อนตั้งค่าใหม่")
 	}
+	if err := validateRetiredGuildKeys(values); err != nil {
+		return Config{}, nil, err
+	}
+	if err := validateDeniedModules(values); err != nil {
+		return Config{}, nil, err
+	}
+	if err := validateRetiredGuildEnvironment(); err != nil {
+		return Config{}, nil, err
+	}
+	if _, ok := os.LookupEnv("BOT_DENIED_MODULES"); ok {
+		return Config{}, nil, retiredDeniedModulesError()
+	}
 	values["DISCORD_TOKEN"] = token
-	if legacyGuild != "" {
-		values["DISCORD_GUILD_ID"] = legacyGuild
-	}
 	remaining := tokenLine.ReplaceAllString(string(original), "")
-	if legacyGuild != "" {
-		remaining = credentialLine.ReplaceAllString(string(original), "")
-		remaining = fmt.Sprintf("DISCORD_GUILD_ID=%s\n", legacyGuild) + remaining
-	}
 	next := fmt.Sprintf("DISCORD_TOKEN=%s\n", token) + remaining
 	parsed, err := godotenv.Unmarshal(next)
 	if err != nil || !maps.Equal(values, parsed) {

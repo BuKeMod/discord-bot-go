@@ -48,12 +48,12 @@ func TestBackupAndRestoreIncludeWALAndRequireNewDestination(t *testing.T) {
 
 func TestOpenSnapshotsBeforePendingMigration(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "legacy.db")
-	db, err := sql.Open("sqlite", path)
+	path := filepath.Join(dir, "core #100%.db")
+	db, err := OpenBaseline(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("CREATE TABLE marker(value TEXT); INSERT INTO marker VALUES('before migration')"); err != nil {
+	if _, err := db.SQL().Exec("CREATE TABLE marker(value TEXT); INSERT INTO marker VALUES('before migration')"); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -68,13 +68,13 @@ func TestOpenSnapshotsBeforePendingMigration(t *testing.T) {
 	if err != nil || len(matches) != 1 {
 		t.Fatalf("pre-migration snapshots = %v, %v", matches, err)
 	}
-	backup, err := sql.Open("sqlite", matches[0])
+	backup, err := OpenBaseline(matches[0])
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer backup.Close()
 	var got string
-	if err := backup.QueryRow("SELECT value FROM marker").Scan(&got); err != nil || got != "before migration" {
+	if err := backup.SQL().QueryRow("SELECT value FROM marker").Scan(&got); err != nil || got != "before migration" {
 		t.Fatalf("snapshot marker = %q, %v", got, err)
 	}
 }

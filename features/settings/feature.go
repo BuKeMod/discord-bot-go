@@ -2,6 +2,7 @@ package settings
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/bwmarrin/discordgo"
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/featureutil"
+	"personal-discord-bot/internal/guildsettings"
 	"personal-discord-bot/internal/storage"
 )
 
@@ -50,10 +52,23 @@ func (h *handler) settings(ctx context.Context, s *discordgo.Session, i *discord
 func (h *handler) doctor(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) (string, error) {
 	return command(ctx, s, i, "doctor", h.Store)
 }
+
+type doctorFilter struct {
+	Query    string `json:"q,omitempty"`
+	Category string `json:"c,omitempty"`
+	Page     int    `json:"p,omitempty"`
+}
+
 func doctor(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate, r *feature.Registry, store *storage.Store) error {
+	filter := doctorFilter{option(i, "search"), option(i, "category"), int(featureutil.Integer(i, "page", 1)) - 1}
+	renderDoctor(ctx, s, i, r, store, filter, false)
+	return nil
+}
+
+func renderDoctor(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate, r *feature.Registry, store *storage.Store, filter doctorFilter, refresh bool) {
 	list := []feature.Module{}
-	cat := option(i, "category")
-	query := strings.ToLower(option(i, "search"))
+	cat := filter.Category
+	query := strings.ToLower(filter.Query)
 	for _, m := range r.Catalog() {
 		d := m.Descriptor
 		matches := query == "" || strings.Contains(strings.ToLower(d.Name+" "+d.Description+" "+strings.Join(d.Keywords, " ")), query)
@@ -61,10 +76,7 @@ func doctor(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionC
 			list = append(list, m)
 		}
 	}
-	page := int(featureutil.Integer(i, "page", 1)) - 1
-	if page < 0 {
-		page = 0
-	}
+	page := min(max(filter.Page, 0), len(list))
 	start := page * 20
 	if start > len(list) {
 		start = len(list)
@@ -75,29 +87,12 @@ func doctor(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionC
 	}
 	lines := []string{}
 	actions := []discordgo.MessageComponent{}
+	reports := guildsettings.HealthPage(ctx, store, r, s, i.GuildID, list[start:end], refresh)
 	for _, m := range list[start:end] {
 		name := m.Descriptor.Name
-		if store != nil && m.Group != "" {
-			enabled, err := store.ModuleEnabled(ctx, i.GuildID, m.Group)
-			if err != nil {
-				lines = append(lines, "ตรวจสถานะ "+name+" ไม่ได้")
-				continue
-			}
-			if !enabled {
-				lines = append(lines, "⚪ **"+name+"** · ปิดอยู่")
-				continue
-			}
-		}
-		report := m.Health.Check(ctx, s, i.GuildID)
-		status := "🔴 พบปัญหา"
-		switch report.State {
-		case "ok":
-			status = "🟢 พร้อมใช้งาน"
-		case "warning":
-			status = "🟡 ตั้งค่ายังไม่ครบ"
-		}
-		lines = append(lines, fmt.Sprintf("**%s** · %s\n%s", name, status, report.Detail))
-		if report.State != "ok" && m.Settings != nil && len(actions) < 5 {
+		report := reports[m.Descriptor.ID]
+		lines = append(lines, fmt.Sprintf("**%s** · %s\n%s", name, report.State, report.Detail))
+		if report.State != "Ready" && report.State != "Disabled" && m.Settings != nil && len(actions) < 5 {
 			target := map[string]string{"ticket": "ticket:start", "welcome": "welcome:home", "logs": "logs:home"}[m.Descriptor.ID]
 			if target != "" {
 				actions = append(actions, featureutil.Button("settings:"+target, "ตั้งค่า"+name))
@@ -111,10 +106,15 @@ func doctor(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionC
 	if len(actions) > 0 {
 		rows = append(rows, featureutil.Row(actions...))
 	}
-	rows = append(rows, featureutil.Row(featureutil.Button("setup_doctor", "ตรวจทั้งหมดอีกครั้ง"), featureutil.Button("setup_module", "เปิดหรือปิดระบบ"), featureutil.Button("setup_home", "หน้าหลัก")))
+	data, _ := json.Marshal(filter)
+	id := "settings:doctor:" + string(data)
+	var nav []discordgo.MessageComponent
+	if len([]rune(id)) <= 100 {
+		nav = append(nav, featureutil.Button(id, "ตรวจหน้านี้อีกครั้ง"))
+	}
+	rows = append(rows, featureutil.Row(append(nav, featureutil.Button("setup_module", "เปิดหรือปิดระบบ"), featureutil.Button("setup_home", "หน้าหลัก"))...))
 	feature.SetComponents(ctx, rows)
 	feature.SetEmbed(ctx, &discordgo.MessageEmbed{Title: "ตรวจความพร้อม", Description: strings.Join(lines, "\n\n"), Color: 0x5865F2})
-	return nil
 }
 func (h *handler) component(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) (bool, error) {
 	id := i.MessageComponentData().CustomID
@@ -130,6 +130,15 @@ func (h *handler) component(ctx context.Context, s *discordgo.Session, i *discor
 	r := feature.CurrentRegistry(ctx)
 	if r == nil {
 		return true, reply(s, i, "ไม่พบรายการฟีเจอร์")
+	}
+	if data, ok := strings.CutPrefix(id, "settings:doctor:"); ok {
+		var filter doctorFilter
+		if json.Unmarshal([]byte(data), &filter) != nil {
+			return true, reply(s, i, "ตัวเลือกไม่ถูกต้อง")
+		}
+		ctx, out := feature.ContextWithResponse(ctx)
+		renderDoctor(ctx, s, i, r, h.Store, filter, true)
+		return true, featureutil.Menu(s, i, out.Embed.Title, out.Embed.Description, out.Components...)
 	}
 	parts := strings.Split(id, ":")
 	if id == "settings:pick" {
@@ -148,6 +157,7 @@ func (h *handler) component(ctx context.Context, s *discordgo.Session, i *discor
 		if !ok || m.Settings == nil || !h.allowed(i.GuildID, m) {
 			return true, reply(s, i, "ฟีเจอร์นี้ไม่มีการตั้งค่าหรือถูกจำกัด")
 		}
+		defer r.InvalidateHealth(i.GuildID, m.Group)
 		return true, m.Settings.Handle(ctx, s, i)
 	}
 	return true, reply(s, i, "ตัวเลือกไม่ถูกต้อง")
