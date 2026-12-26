@@ -1,6 +1,7 @@
 package storage_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -31,6 +32,37 @@ func TestBaselineNewFileWithParentTraversal(t *testing.T) {
 	}
 }
 
+func TestGuildModuleVersionRejectsStaleChangeAndTracksRoundTrip(t *testing.T) {
+	store, err := storage.OpenBaseline(filepath.Join(t.TempDir(), "modules.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	state, version, err := store.GetGuildModuleVersion(t.Context(), "guild", "tickets")
+	if err != nil || !state || version != 0 {
+		t.Fatalf("initial state = %v/%d, %v", state, version, err)
+	}
+	changed, version, err := store.SetModuleEnabledAtVersion(t.Context(), "guild", "tickets", false, 0)
+	if err != nil || !changed || version != 1 {
+		t.Fatalf("disable = %v/%d, %v", changed, version, err)
+	}
+	changed, version, err = store.SetModuleEnabledAtVersion(t.Context(), "guild", "tickets", true, 1)
+	if err != nil || !changed || version != 2 {
+		t.Fatalf("enable = %v/%d, %v", changed, version, err)
+	}
+	if _, _, err = store.SetModuleEnabledAtVersion(t.Context(), "guild", "tickets", false, 0); !errors.Is(err, storage.ErrStaleModuleVersion) {
+		t.Fatalf("stale round-trip version was accepted: %v", err)
+	}
+	state, version, err = store.GetGuildModuleVersion(t.Context(), "guild", "tickets")
+	if err != nil || !state || version != 2 {
+		t.Fatalf("after stale write = %v/%d, %v", state, version, err)
+	}
+	changed, version, err = store.SetModuleEnabledAtVersion(t.Context(), "guild", "tickets", true, 2)
+	if err != nil || changed || version != 2 {
+		t.Fatalf("current target should be a no-op: %v/%d, %v", changed, version, err)
+	}
+}
+
 func TestBaselineReminderRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bot.db")
 	if runtime.GOOS != "windows" {
@@ -54,7 +86,7 @@ func TestBaselineReminderRestart(t *testing.T) {
 	if enabled, err := store.ModuleEnabled(t.Context(), "guild", "utility"); err != nil || enabled {
 		t.Fatalf("utility should start disabled: %v, %v", enabled, err)
 	}
-	status, err := storage.DatabaseStatus(path, map[string]int64{"core": 2, "Settings": 2, "Utility_remind": 1})
+	status, err := storage.DatabaseStatus(path, map[string]int64{"core": 3, "Settings": 2, "Utility_remind": 1})
 	if err != nil || !strings.Contains(status, `"Utility_remind" recorded=1 supported=1`) ||
 		!strings.Contains(status, `"Settings" recorded=2 supported=2`) {
 		t.Fatalf("before enabling: %s %v", status, err)
@@ -190,7 +222,7 @@ func TestOpenDoesNotMigrateWhenSnapshotIntegrityCheckFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	status, err := storage.InstalledDatabaseStatus(path)
-	if err != nil || status != "supported (user_version=1)\n\"core\" recorded=2 supported=2" {
+	if err != nil || status != "supported (user_version=1)\n\"core\" recorded=3 supported=3" {
 		t.Fatalf("after failed backup: %s %v", status, err)
 	}
 }

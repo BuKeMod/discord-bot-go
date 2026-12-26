@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/storage"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -18,6 +19,50 @@ type capture func(*http.Request)
 func (f capture) RoundTrip(r *http.Request) (*http.Response, error) {
 	f(r)
 	return &http.Response{StatusCode: 204, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+}
+
+func TestConfirmReturnsToFilteredModulePage(t *testing.T) {
+	store, err := storage.Open(filepath.Join(t.TempDir(), "filtered.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	reg, err := feature.New(New(feature.Dependencies{Store: store}),
+		feature.Module{Name: "ticket", Group: "tickets"},
+		feature.Module{Name: "party", Group: "party"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, _ := discordgo.New("Bot test")
+	member := &discordgo.Member{Permissions: discordgo.PermissionAdministrator}
+	ctx, response := feature.ContextWithResponse(t.Context())
+	command := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{GuildID: "g", Member: member,
+		Type: discordgo.InteractionApplicationCommand, Data: discordgo.ApplicationCommandInteractionData{Name: "module", Options: []*discordgo.ApplicationCommandInteractionDataOption{
+			{Name: "search", Type: discordgo.ApplicationCommandOptionString, Value: "tickets " + strings.Repeat("absent ", 20)},
+		}}}}
+	if _, err := reg.Execute(ctx, session, command); err != nil {
+		t.Fatal(err)
+	}
+	selection := response.Components[0].(discordgo.ActionsRow).Components[0].(discordgo.SelectMenu)
+	var reply string
+	session.Client = &http.Client{Transport: capture(func(r *http.Request) { b, _ := io.ReadAll(r.Body); reply = string(b) })}
+	click := func(id string) {
+		t.Helper()
+		i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{ID: "i", Token: "t", GuildID: "g", Member: member,
+			Type: discordgo.InteractionMessageComponent, Data: discordgo.MessageComponentInteractionData{CustomID: id, Values: []string{"tickets"}}}}
+		if err := reg.ExecuteComponent(t.Context(), session, i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	click(selection.CustomID)
+	confirm := regexp.MustCompile(`module_set:off:[^" ]+`).FindString(reply)
+	if confirm == "" || len(confirm) > 100 {
+		t.Fatalf("invalid confirmation ID: %q", confirm)
+	}
+	click(confirm)
+	if !strings.Contains(reply, `"value":"tickets"`) || strings.Contains(reply, `"value":"party"`) {
+		t.Fatal("confirmation did not return to the original filtered selection")
+	}
 }
 func TestRefreshDisplaysGroupMembersRestrictionsAndOptIns(t *testing.T) {
 	st, err := storage.Open(filepath.Join(t.TempDir(), "store.db"))
@@ -132,8 +177,8 @@ func TestSelectAndBulkRequireConfirmation(t *testing.T) {
 		}
 		click("module_action_refresh")
 	}
-	click("module_set:off:tickets")
-	click("module_set:off:tickets")
+	click(moduleSetID("g", "tickets", false, 0))
+	click(moduleSetID("g", "tickets", false, 0))
 	if st.IsModuleEnabled(t.Context(), "g", "tickets") {
 		t.Fatal("replay toggled tickets back on")
 	}
@@ -144,5 +189,74 @@ func TestSelectAndBulkRequireConfirmation(t *testing.T) {
 	click("module_confirm_enable_all")
 	if !st.IsModuleEnabled(t.Context(), "g", "tickets") {
 		t.Fatal("bulk change lost")
+	}
+}
+
+func TestStaleModuleConfirmationDoesNotOverwriteNewerState(t *testing.T) {
+	st, err := storage.Open(filepath.Join(t.TempDir(), "stale.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	reg, err := feature.New(New(feature.Dependencies{Store: st}), feature.Module{Name: "ticket", Group: "tickets"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed, _, err := st.SetModuleEnabledAtVersion(t.Context(), "g", "tickets", false, 0); err != nil || !changed {
+		t.Fatalf("first transition: %v %v", changed, err)
+	}
+	if changed, _, err := st.SetModuleEnabledAtVersion(t.Context(), "g", "tickets", true, 1); err != nil || !changed {
+		t.Fatalf("second transition: %v %v", changed, err)
+	}
+	s, _ := discordgo.New("Bot test")
+	var reply string
+	s.Client = &http.Client{Transport: capture(func(r *http.Request) { b, _ := io.ReadAll(r.Body); reply = string(b) })}
+	i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{ID: "i", Token: "t", GuildID: "g", Type: discordgo.InteractionMessageComponent, Member: &discordgo.Member{Permissions: discordgo.PermissionAdministrator}, Data: discordgo.MessageComponentInteractionData{CustomID: moduleSetID("g", "tickets", false, 0)}}}
+	if err := reg.ExecuteComponent(t.Context(), s, i); err != nil {
+		t.Fatal(err)
+	}
+	on, version, err := st.GetGuildModuleVersion(t.Context(), "g", "tickets")
+	if err != nil || !on || version != 2 {
+		t.Fatalf("stale confirmation changed state: %v/%d %v", on, version, err)
+	}
+	if !strings.Contains(reply, "changed since you opened the confirmation") || !strings.Contains(reply, "module_action_refresh") {
+		t.Fatalf("missing stale refresh response: %s", reply)
+	}
+}
+
+func TestModuleSetControlIsGuildBoundAndFitsDiscordLimit(t *testing.T) {
+	st, err := storage.Open(filepath.Join(t.TempDir(), "guild-bound.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	reg, err := feature.New(New(feature.Dependencies{Store: st}), feature.Module{Name: "ticket", Group: "tickets"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := discordgo.New("Bot test")
+	var reply string
+	s.Client = &http.Client{Transport: capture(func(r *http.Request) { b, _ := io.ReadAll(r.Body); reply = string(b) })}
+	i := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{ID: "i", Token: "t", GuildID: "other-guild", Type: discordgo.InteractionMessageComponent, Member: &discordgo.Member{Permissions: discordgo.PermissionAdministrator}, Data: discordgo.MessageComponentInteractionData{CustomID: moduleSetID("source-guild", "tickets", false, 0)}}}
+	if err := reg.ExecuteComponent(t.Context(), s, i); err != nil {
+		t.Fatal(err)
+	}
+	on, version, err := st.GetGuildModuleVersion(t.Context(), "other-guild", "tickets")
+	if err != nil || !on || version != 0 {
+		t.Fatalf("cross-guild control changed state: %v/%d %v", on, version, err)
+	}
+	if reply == "" {
+		t.Fatal("expected rejected control response")
+	}
+	i.Data = discordgo.MessageComponentInteractionData{CustomID: "module_set:off:tickets"}
+	if err := reg.ExecuteComponent(t.Context(), s, i); err != nil {
+		t.Fatal(err)
+	}
+	on, version, err = st.GetGuildModuleVersion(t.Context(), "other-guild", "tickets")
+	if err != nil || !on || version != 0 {
+		t.Fatalf("unversioned control changed state: %v/%d %v", on, version, err)
+	}
+	if id := moduleSetID("guild", strings.Repeat("x", 80), true, int64(^uint64(0)>>1)); len(id) > 100 {
+		t.Fatalf("control ID exceeds Discord's limit: %d", len(id))
 	}
 }

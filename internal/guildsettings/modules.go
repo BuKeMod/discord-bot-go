@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"sync"
 
 	"github.com/bwmarrin/discordgo"
 	"personal-discord-bot/internal/feature"
@@ -12,10 +13,19 @@ import (
 )
 
 var ErrModuleNotAllowed = errors.New("module not allowed")
+var ErrStaleModuleVersion = storage.ErrStaleModuleVersion
+
+var moduleGuildLocks sync.Map
+
+func moduleGuildLock(guild string) *sync.Mutex {
+	lock, _ := moduleGuildLocks.LoadOrStore(guild, &sync.Mutex{})
+	return lock.(*sync.Mutex)
+}
 
 type Toggle struct {
 	guildmodule.Group
 	Enabled, Allowed bool
+	Version          int64
 	State            string
 }
 
@@ -57,14 +67,17 @@ var logOptions = []struct {
 
 // ToggleGroups combines the catalog and this guild's switches for both admin views.
 func ToggleGroups(ctx context.Context, store *storage.Store, registry *feature.Registry, guild string) ([]ToggleGroup, error) {
-	states, err := store.GetGuildModules(ctx, guild)
-	if err != nil {
-		return nil, err
-	}
+	lock := moduleGuildLock(guild)
+	lock.Lock()
+	defer lock.Unlock()
 	groups := catalogGroups(registry)
 	for i := range groups {
 		group := &groups[i]
-		group.Enabled = states[group.Key]
+		enabled, version, err := store.GetGuildModuleVersion(ctx, guild, group.Key)
+		if err != nil {
+			return nil, err
+		}
+		group.Enabled, group.Version = enabled, version
 		group.Allowed = store.GroupAllowed(guild, group.Key)
 		group.State = "Unknown"
 		switch {
@@ -84,7 +97,11 @@ func ToggleGroups(ctx context.Context, store *storage.Store, registry *feature.R
 		}
 		if group.Key == "logs" && group.Allowed {
 			for _, option := range logOptions {
-				child := Toggle{Group: option.Group, Enabled: states[option.Key], Allowed: store.GroupAllowed(guild, option.Key)}
+				enabled, version, err := store.GetGuildModuleVersion(ctx, guild, option.Key)
+				if err != nil {
+					return nil, err
+				}
+				child := Toggle{Group: option.Group, Enabled: enabled, Allowed: store.GroupAllowed(guild, option.Key), Version: version}
 				module, found := registry.LookupFeature(option.featureID)
 				switch {
 				case !child.Allowed:
@@ -165,6 +182,19 @@ func ModuleOptions(registry *feature.Registry) []guildmodule.Group {
 // SetModule applies owner restrictions and notifies running features after a
 // successful disable. Callers must authorize the user separately.
 func SetModule(ctx context.Context, store *storage.Store, registry *feature.Registry, guild, key string, enabled bool) error {
+	_, version, err := store.GetGuildModuleVersion(ctx, guild, key)
+	if err != nil {
+		return err
+	}
+	return SetModuleAtVersion(ctx, store, registry, guild, key, enabled, version)
+}
+
+// SetModuleAtVersion applies one authorized toggle from the version displayed to
+// the administrator and notifies the registry only after a committed disable.
+func SetModuleAtVersion(ctx context.Context, store *storage.Store, registry *feature.Registry, guild, key string, enabled bool, expectedVersion int64) error {
+	lock := moduleGuildLock(guild)
+	lock.Lock()
+	defer lock.Unlock()
 	if store == nil || !store.GroupAllowed(guild, key) {
 		return ErrModuleNotAllowed
 	}
@@ -178,15 +208,24 @@ func SetModule(ctx context.Context, store *storage.Store, registry *feature.Regi
 	if !found {
 		return ErrModuleNotAllowed
 	}
-	if err := store.SetModuleEnabled(ctx, guild, key, enabled); err != nil {
+	changed, _, err := store.SetModuleEnabledAtVersion(ctx, guild, key, enabled, expectedVersion)
+	if err != nil {
+		if errors.Is(err, storage.ErrStaleModuleVersion) {
+			return ErrStaleModuleVersion
+		}
 		return err
+	}
+	if !changed {
+		return nil
 	}
 	group := key
 	if key == "member_logs" || key == "message_logs" {
 		group = "logs"
 	}
-	registry.InvalidateHealth(guild, group)
-	if !enabled {
+	if registry != nil {
+		registry.InvalidateHealth(guild, group)
+	}
+	if !enabled && registry != nil {
 		registry.NotifyGroupDisabled(guild, key)
 	}
 	return nil

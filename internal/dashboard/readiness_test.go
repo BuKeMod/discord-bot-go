@@ -55,8 +55,8 @@ func TestModuleReadinessChecksOnlyCurrentPageAndRefreshes(t *testing.T) {
 	check("", 1)
 	check("", 1)
 	check("&refresh=1", 2)
-	for _, v := range []string{"false", "true"} {
-		w := request(s, "POST", path, url.Values{"module": {"plugin.10"}, "enabled": {v}, "confirm": {"yes"}, "csrf": {"csrf"}}, true)
+	for version, v := range []string{"false", "true"} {
+		w := request(s, "POST", path, url.Values{"module": {"plugin.10"}, "enabled": {v}, "version": {fmt.Sprint(version)}, "confirm": {"yes"}, "csrf": {"csrf"}}, true)
 		if w.Code != 303 {
 			t.Fatal(w.Code)
 		}

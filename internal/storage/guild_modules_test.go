@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 )
@@ -88,5 +89,31 @@ func TestRegisteredModuleGroupsUseTheirDefaults(t *testing.T) {
 	got, err = s.GetGuildModules(ctx, "guild-a")
 	if err != nil || got["feature.dynamic"] {
 		t.Fatalf("dynamic group not bulk-disabled: %v, %v", got, err)
+	}
+}
+
+func TestExistingWritersInvalidatePreviouslyDisplayedModuleVersion(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "modules.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	s.RegisterModules(map[string]bool{"registered": true})
+	initial, version, err := s.GetGuildModuleVersion(ctx, "guild-a", "registered")
+	if err != nil || !initial {
+		t.Fatalf("registered default: %v %v", initial, err)
+	}
+	if err := s.SetModuleEnabled(ctx, "guild-a", "registered", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetGuildModulesEnabled(ctx, "guild-a", true); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _, err := s.SetModuleEnabledAtVersion(ctx, "guild-a", "registered", false, version); changed || !errors.Is(err, ErrStaleModuleVersion) {
+		t.Fatalf("older view changed a setting after existing writes: changed=%t err=%v", changed, err)
+	}
+	if enabled, next, err := s.GetGuildModuleVersion(ctx, "guild-a", "registered"); err != nil || !enabled || next != version+2 {
+		t.Fatalf("expected two committed transitions: enabled=%t version=%d err=%v", enabled, next, err)
 	}
 }

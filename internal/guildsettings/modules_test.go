@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"personal-discord-bot/internal/feature"
@@ -212,5 +213,86 @@ func TestSetModuleHonorsOwnerRulesAndNotifiesAfterDisable(t *testing.T) {
 	enabled, err := store.ModuleEnabled(ctx, "a", "party")
 	if err != nil || enabled {
 		t.Fatalf("module: %v %v", enabled, err)
+	}
+}
+
+func TestSetModuleAtVersionRejectsStaleRequiredChange(t *testing.T) {
+	store, err := storage.Open(filepath.Join(t.TempDir(), "versioned.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	registry, err := feature.New(feature.Module{Name: "ticket", Group: "tickets", GroupDisabled: func(string) {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, seenVersion, err := store.GetGuildModuleVersion(t.Context(), "guild", "tickets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed, _, err := store.SetModuleEnabledAtVersion(t.Context(), "guild", "tickets", false, seenVersion); err != nil || !changed {
+		t.Fatalf("first change: %v %v", changed, err)
+	}
+	if changed, _, err := store.SetModuleEnabledAtVersion(t.Context(), "guild", "tickets", true, seenVersion+1); err != nil || !changed {
+		t.Fatalf("second change: %v %v", changed, err)
+	}
+	if err := SetModuleAtVersion(t.Context(), store, registry, "guild", "tickets", false, seenVersion); !errors.Is(err, ErrStaleModuleVersion) {
+		t.Fatalf("accepted stale needed change: %v", err)
+	}
+	on, version, err := store.GetGuildModuleVersion(t.Context(), "guild", "tickets")
+	if err != nil || !on || version != seenVersion+2 {
+		t.Fatalf("state/version after rejected transition: %v/%d %v", on, version, err)
+	}
+	if err := SetModuleAtVersion(t.Context(), store, registry, "guild", "tickets", true, seenVersion); err != nil {
+		t.Fatalf("current-at-target request should be a no-op: %v", err)
+	}
+}
+
+func TestSetModuleSerializesGuildNotificationsWithoutBlockingOtherGuilds(t *testing.T) {
+	store, err := storage.Open(filepath.Join(t.TempDir(), "guild-locks.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	registry, err := feature.New(feature.Module{Name: "ticket", Group: "tickets", GroupDisabled: func(guild string) {
+		if guild == "a" {
+			entered <- struct{}{}
+			<-release
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstDone := make(chan error, 1)
+	go func() { firstDone <- SetModuleAtVersion(t.Context(), store, registry, "a", "tickets", false, 0) }()
+	<-entered
+	sameGuildDone := make(chan error, 1)
+	go func() { sameGuildDone <- SetModuleAtVersion(t.Context(), store, registry, "a", "tickets", true, 1) }()
+	otherGuildDone := make(chan error, 1)
+	go func() { otherGuildDone <- SetModuleAtVersion(t.Context(), store, registry, "b", "tickets", false, 0) }()
+	select {
+	case err := <-otherGuildDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("another guild waited for the blocked notification")
+	}
+	select {
+	case err := <-sameGuildDone:
+		t.Fatalf("same-guild transition passed the notification lock: %v", err)
+	case <-time.After(25 * time.Millisecond):
+	}
+	close(release)
+	if err := <-firstDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-sameGuildDone; err != nil {
+		t.Fatal(err)
+	}
+	on, version, err := store.GetGuildModuleVersion(t.Context(), "a", "tickets")
+	if err != nil || !on || version != 2 {
+		t.Fatalf("final state = %v/%d, %v", on, version, err)
 	}
 }

@@ -24,7 +24,7 @@ func TestDatabaseStatusMissingFile(t *testing.T) {
 func TestDatabaseStatus(t *testing.T) {
 	const baseline = `PRAGMA user_version=1;
  CREATE TABLE schema_migrations(module TEXT NOT NULL,version INTEGER NOT NULL,PRIMARY KEY(module,version));
-	 INSERT INTO schema_migrations VALUES('core',1),('core',2);`
+	 INSERT INTO schema_migrations VALUES('core',1),('core',2),('core',3);`
 	for _, tc := range []struct {
 		name, schema string
 		blocked      bool
@@ -33,9 +33,9 @@ func TestDatabaseStatus(t *testing.T) {
 		{"empty", "PRAGMA user_version=0", false, []string{"empty"}},
 		{"reinstalled feature", baseline + "INSERT INTO schema_migrations VALUES('Utility_remind',1),('Utility_remind',2)", true, []string{"newer", "Utility_remind", "recorded=2", "supported=1", "upgrade"}},
 		{"absent feature", baseline + "INSERT INTO schema_migrations VALUES('removed',3)", false, []string{"supported", "removed", "recorded=3", "not installed"}},
-		{"future generation", baseline + "PRAGMA user_version=2; INSERT INTO schema_migrations VALUES('core',3),('Utility_remind',2)", true, []string{"newer", "user_version=2", "restore", "core", "Utility_remind", "recorded=3", "supported=2"}},
-		{"supported", baseline, false, []string{"supported", "core", "recorded=2", "supported=2"}},
-		{"newer core", baseline + "INSERT INTO schema_migrations VALUES('core',3)", true, []string{"newer", "core", "recorded=3", "supported=2", "restore"}},
+		{"future generation", baseline + "PRAGMA user_version=2; INSERT INTO schema_migrations VALUES('core',4),('Utility_remind',2)", true, []string{"newer", "user_version=2", "restore", "core", "Utility_remind", "recorded=4", "supported=3"}},
+		{"supported", baseline, false, []string{"supported", "core", "recorded=3", "supported=3"}},
+		{"newer core", baseline + "INSERT INTO schema_migrations VALUES('core',4)", true, []string{"newer", "core", "recorded=4", "supported=3", "restore"}},
 		{"no core", baseline + "DELETE FROM schema_migrations", true, []string{"core", "backup"}},
 		{"invalid earlier version", baseline + "INSERT INTO schema_migrations VALUES('core',-1)", true, []string{"invalid", "core", "backup"}},
 		{"missing version", "PRAGMA user_version=1; CREATE TABLE schema_migrations(module TEXT NOT NULL,version INTEGER NOT NULL,PRIMARY KEY(module,version)); INSERT INTO schema_migrations VALUES('core',2);", true, []string{"incomplete", "core", "recorded=2", "backup"}},

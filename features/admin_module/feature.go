@@ -2,9 +2,13 @@ package admin_module
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -19,6 +23,7 @@ import (
 
 type handler struct {
 	feature.Dependencies
+	views panelViews
 }
 type panelFilter struct {
 	Session  *discordgo.Session `json:"-"`
@@ -28,10 +33,11 @@ type panelFilter struct {
 	Category string             `json:"c,omitempty"`
 	Status   string             `json:"s,omitempty"`
 	Page     int                `json:"p"`
+	ViewID   string             `json:"-"`
 }
 
 func New(d feature.Dependencies) feature.Module {
-	h := &handler{d}
+	h := &handler{Dependencies: d}
 	adminPerm := int64(discordgo.PermissionAdministrator)
 
 	return feature.Module{
@@ -92,6 +98,7 @@ func (h *handler) executeModule(ctx context.Context, s *discordgo.Session, i *di
 			}
 		}
 	}
+	filter.ViewID = h.views.remember(i.GuildID, filter)
 	embed, components, err := buildControlPanel(ctx, h.Store, i.GuildID, guildName, filter)
 	if err != nil {
 		return "", err
@@ -132,29 +139,68 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 	}
 
 	filter := panelFilter{Session: s, Registry: feature.CurrentRegistry(ctx)}
-	if kind, data, ok := strings.Cut(customID, ":"); ok && (kind == "module_page" || kind == "module_load") {
-		filter.Refresh = kind == "module_load"
-		if err := json.Unmarshal([]byte(data), &filter); err != nil {
-			return true, respondModuleFailure(s, i)
+	if kind, data, ok := strings.Cut(customID, ":"); ok {
+		switch kind {
+		case "module_page", "module_load":
+			filter.Refresh = kind == "module_load"
+			if err := json.Unmarshal([]byte(data), &filter); err != nil {
+				return true, respondModuleFailure(s, i)
+			}
+		case "module_toggle_select", "module_return":
+			view, found := h.views.get(i.GuildID, data)
+			if !found {
+				return true, respondStaleModuleVersion(s, i)
+			}
+			view.Session, view.Registry = s, filter.Registry
+			filter = view
+			customID = kind
 		}
 	}
 	if strings.HasPrefix(customID, "module_set:") {
-		parts := strings.SplitN(customID, ":", 3)
-		if len(parts) != 3 || (parts[1] != "on" && parts[1] != "off") {
+		parts := strings.SplitN(customID, ":", 6)
+		if len(parts) < 5 {
+			return true, respondStaleModuleVersion(s, i)
+		}
+		if (parts[1] != "on" && parts[1] != "off") || parts[2] != componentTag(i.GuildID) {
 			return true, respondModuleFailure(s, i)
 		}
-		key := parts[2]
+		if len(parts) == 6 {
+			view, found := h.views.get(i.GuildID, parts[5])
+			if !found {
+				return true, respondStaleModuleVersion(s, i)
+			}
+			view.Session, view.Registry = s, filter.Registry
+			filter = view
+		}
+		var key string
+		for _, option := range moduleOptions(feature.CurrentRegistry(ctx)) {
+			if componentTag(option.Key) == parts[3] {
+				key = option.Key
+				break
+			}
+		}
+		if key == "" {
+			return true, respondModuleFailure(s, i)
+		}
 		if _, ok := moduleOption(key, feature.CurrentRegistry(ctx)); !ok || !h.Store.GroupAllowed(i.GuildID, key) {
 			return true, respondModuleFailure(s, i)
 		}
 		enabled := parts[1] == "on"
-		if err := guildsettings.SetModule(ctx, h.Store, feature.CurrentRegistry(ctx), i.GuildID, key, enabled); err != nil {
+		version, err := strconv.ParseInt(parts[4], 36, 64)
+		if err != nil || version < 0 {
+			return true, respondModuleFailure(s, i)
+		}
+		if err := guildsettings.SetModuleAtVersion(ctx, h.Store, feature.CurrentRegistry(ctx), i.GuildID, key, enabled, version); err != nil {
+			if errors.Is(err, guildsettings.ErrStaleModuleVersion) {
+				return true, respondStaleModuleVersion(s, i)
+			}
 			return true, respondModuleFailure(s, i)
 		}
 	}
 	switch customID {
 	case "module_toggle_select", "module_action_enable_all", "module_action_disable_all":
 		id, label, detail := "module_confirm_enable_all", "เปิดระบบทั้งหมด", "เปิดทุกระบบที่อนุญาต การเก็บข้อมูลที่ต้องขออนุญาตแยกจะไม่ถูกเปิดเพิ่ม"
+		cancelID := "module_action_refresh"
 		if customID == "module_action_disable_all" {
 			id, label, detail = "module_confirm_disable_all", "ปิดระบบทั้งหมด", "คำสั่งและงานเบื้องหลังของระบบที่ปิดได้จะหยุดทำงาน รวมถึงการรับเรื่องที่ยังเปิดอยู่"
 		}
@@ -167,17 +213,21 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 			if !ok || !h.Store.GroupAllowed(i.GuildID, item.Key) {
 				return true, respondModuleFailure(s, i)
 			}
-			on, err := h.Store.ModuleEnabled(ctx, i.GuildID, item.Key)
+			on, version, err := h.Store.GetGuildModuleVersion(ctx, i.GuildID, item.Key)
 			if err != nil {
 				return true, respondModuleFailure(s, i)
 			}
-			id, label, detail = "module_set:on:"+item.Key, "เปิด "+item.Name, item.Description
+			id, label, detail = moduleSetID(i.GuildID, item.Key, true, version), "เปิด "+item.Name, item.Description
 			if on {
-				id, label = "module_set:off:"+item.Key, "ปิด "+item.Name
+				id, label = moduleSetID(i.GuildID, item.Key, false, version), "ปิด "+item.Name
 				detail += "\nเมื่อปิด ระบบนี้จะหยุดทำงานจนกว่าจะเปิดอีกครั้ง"
 			}
+			if filter.ViewID != "" {
+				id += ":" + filter.ViewID
+				cancelID = "module_return:" + filter.ViewID
+			}
 		}
-		return true, u.Menu(s, i, label+"?", detail, u.Row(u.Button(id, "ยืนยัน"), u.Button("module_action_refresh", "ยกเลิก")))
+		return true, u.Menu(s, i, label+"?", detail, u.Row(u.Button(id, "ยืนยัน"), u.Button(cancelID, "ยกเลิก")))
 	case "module_confirm_enable_all":
 		if err := h.Store.SetGuildModulesEnabled(ctx, i.GuildID, true); err != nil {
 			slog.Warn("module setting operation failed", "operation", "enable_all", "guild", i.GuildID)
@@ -203,6 +253,7 @@ func (h *handler) handleComponent(ctx context.Context, s *discordgo.Session, i *
 		}
 	}
 
+	filter.ViewID = h.views.remember(i.GuildID, filter)
 	embed, components, err := buildControlPanel(ctx, h.Store, i.GuildID, guildName, filter)
 	if err != nil {
 		return true, s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseChannelMessageWithSource, Data: &discordgo.InteractionResponseData{Content: "อ่านสถานะล่าสุดไม่ได้ กรุณากดรีเฟรช", Flags: discordgo.MessageFlagsEphemeral}})
@@ -224,6 +275,17 @@ func respondModuleFailure(s *discordgo.Session, i *discordgo.InteractionCreate) 
 		Data: &discordgo.InteractionResponseData{
 			Content: "⚠️ บันทึกการตั้งค่าไม่สำเร็จ กรุณาลองอีกครั้ง",
 			Flags:   discordgo.MessageFlagsEphemeral,
+		},
+	})
+}
+
+func respondStaleModuleVersion(s *discordgo.Session, i *discordgo.InteractionCreate) error {
+	return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{
+			Content:    "This module setting changed since you opened the confirmation. Refresh the panel and try again.",
+			Flags:      discordgo.MessageFlagsEphemeral,
+			Components: []discordgo.MessageComponent{u.Row(u.Button("module_action_refresh", "Refresh"))},
 		},
 	})
 }
@@ -336,11 +398,15 @@ func buildControlPanel(ctx context.Context, store *storage.Store, guildID, guild
 		Timestamp: time.Now().Format(time.RFC3339),
 	}
 
+	selectID := "module_toggle_select"
+	if filter.ViewID != "" {
+		selectID += ":" + filter.ViewID
+	}
 	components := []discordgo.MessageComponent{
 		discordgo.ActionsRow{
 			Components: []discordgo.MessageComponent{
 				discordgo.SelectMenu{
-					CustomID:    "module_toggle_select",
+					CustomID:    selectID,
 					Placeholder: "เลือกระบบเพื่อดูรายละเอียด",
 					MinValues:   &[]int{1}[0],
 					MaxValues:   1,
@@ -410,6 +476,19 @@ func shorten(s string, limit int) string {
 		return s
 	}
 	return string(r[:limit-1]) + "…"
+}
+
+func componentTag(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:12])
+}
+
+func moduleSetID(guild, key string, enabled bool, version int64) string {
+	action := "off"
+	if enabled {
+		action = "on"
+	}
+	return fmt.Sprintf("module_set:%s:%s:%s:%s", action, componentTag(guild), componentTag(key), strconv.FormatInt(version, 36))
 }
 
 // Sensitive options require a separate choice. Bulk enabling groups never

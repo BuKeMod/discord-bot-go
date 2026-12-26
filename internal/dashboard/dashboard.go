@@ -449,11 +449,27 @@ func (s *Server) setModule(w http.ResponseWriter, r *http.Request, ctx context.C
 		http.Error(w, "confirmation required", 400)
 		return
 	}
-	if err := guildsettings.SetModule(ctx, s.store, s.registry, guild, r.PostForm.Get("module"), v == "true"); err != nil {
+	version, err := strconv.ParseInt(r.PostForm.Get("version"), 10, 64)
+	if err != nil || version < 0 {
+		http.Error(w, "กรุณาโหลดหน้าการตั้งค่าใหม่ก่อนบันทึก", http.StatusBadRequest)
+		return
+	}
+	err = guildsettings.SetModuleAtVersion(ctx, s.store, s.registry, guild, r.PostForm.Get("module"), v == "true", version)
+	if errors.Is(err, guildsettings.ErrStaleModuleVersion) {
+		http.Error(w, "การตั้งค่ากลุ่มนี้มีการเปลี่ยนแปลง กรุณาโหลดหน้าใหม่แล้วลองอีกครั้ง", http.StatusConflict)
+		return
+	}
+	if err != nil {
 		http.Error(w, "บันทึกไม่ได้", 400)
 		return
 	}
-	http.Redirect(w, r, "/guild/"+guild+"/modules", http.StatusSeeOther)
+	next := "/guild/" + guild + "/modules"
+	query := r.URL.Query()
+	query.Del("refresh")
+	if len(query) > 0 {
+		next += "?" + query.Encode()
+	}
+	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 func (s *Server) welcomeAllowed(guild string) bool {
 	m, ok := s.registry.LookupFeature("welcome")

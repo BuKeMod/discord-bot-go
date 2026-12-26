@@ -136,8 +136,8 @@ func TestModulesGroupMembersAndShowSuspendedOptIn(t *testing.T) {
 	s.registry = reg
 	path := "/guild/" + guildB + "/modules"
 	for _, change := range []url.Values{
-		{"csrf": {"csrf"}, "module": {"member_logs"}, "enabled": {"true"}},
-		{"csrf": {"csrf"}, "module": {"logs"}, "enabled": {"false"}, "confirm": {"yes"}},
+		{"csrf": {"csrf"}, "module": {"member_logs"}, "enabled": {"true"}, "version": {"0"}},
+		{"csrf": {"csrf"}, "module": {"logs"}, "enabled": {"false"}, "confirm": {"yes"}, "version": {"0"}},
 	} {
 		if w := request(s, "POST", path, change, true); w.Code != 303 {
 			t.Fatal(w.Code, w.Body)
@@ -174,7 +174,7 @@ func TestAuthorizationCSRFAndRestrictions(t *testing.T) {
 	if w := request(s, "GET", path, nil, true); w.Code != 200 || !strings.Contains(w.Body.String(), "party") {
 		t.Fatalf("modules page %d %s", w.Code, w.Body)
 	}
-	values := url.Values{"module": {"party"}, "enabled": {"false"}, "confirm": {"yes"}}
+	values := url.Values{"module": {"party"}, "enabled": {"false"}, "confirm": {"yes"}, "version": {"0"}}
 	if w = request(s, "POST", path, values, true); w.Code != 403 {
 		t.Fatalf("csrf %d", w.Code)
 	}
@@ -225,6 +225,35 @@ func TestUnauthorizedGuildCannotReadOrWriteGuildSettings(t *testing.T) {
 	enabledAfter, err := s.store.ModuleEnabled(context.Background(), guildB, "utility")
 	if err != nil || !enabledAfter {
 		t.Fatalf("denied write changed guild state: %v %v", enabledAfter, err)
+	}
+}
+
+func TestDashboardModuleChangesRejectStaleVersionAndKeepFilters(t *testing.T) {
+	s, _ := testServer(t)
+	path := "/guild/" + guildA + "/modules?search=party&page=1"
+	if w := request(s, http.MethodGet, path, nil, true); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `name="version" value="0"`) {
+		t.Fatalf("module form did not include its current version: %d", w.Code)
+	}
+	change := url.Values{"csrf": {"csrf"}, "module": {"party"}, "enabled": {"false"}, "confirm": {"yes"}, "version": {"0"}}
+	if w := request(s, http.MethodPost, path, change, true); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/guild/"+guildA+"/modules?page=1&search=party" {
+		t.Fatalf("toggle did not preserve page filters: %d, %s", w.Code, w.Header().Get("Location"))
+	}
+	if w := request(s, http.MethodPost, path, change, true); w.Code != http.StatusSeeOther {
+		t.Fatalf("retry at target: %d %s", w.Code, w.Body)
+	}
+	change.Set("enabled", "true")
+	change.Set("version", "1")
+	if w := request(s, http.MethodPost, path, change, true); w.Code != http.StatusSeeOther {
+		t.Fatalf("current view re-enable: %d %s", w.Code, w.Body)
+	}
+	change.Set("enabled", "false")
+	change.Set("version", "0")
+	if w := request(s, http.MethodPost, path, change, true); w.Code != http.StatusConflict {
+		t.Fatalf("old view could change group after off-on cycle: %d %s", w.Code, w.Body)
+	}
+	change.Del("version")
+	if w := request(s, http.MethodPost, path, change, true); w.Code != http.StatusBadRequest {
+		t.Fatalf("POST without a displayed version: %d %s", w.Code, w.Body)
 	}
 }
 func TestOAuthStateAndLogout(t *testing.T) {

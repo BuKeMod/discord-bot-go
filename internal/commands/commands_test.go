@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -89,13 +90,14 @@ func TestModuleInterception(t *testing.T) {
 			Member: &discordgo.Member{User: &discordgo.User{ID: "admin"}, Permissions: discordgo.PermissionAdministrator},
 			Data:   discordgo.MessageComponentInteractionData{CustomID: "module_toggle_select", Values: []string{group}},
 		}})
-		if !strings.Contains(capturedBody, "module_set:off:"+group) || !store.IsModuleEnabled(t.Context(), guildID, group) {
+		confirm := regexp.MustCompile(`module_set:off:[^" ]+`).FindString(capturedBody)
+		if confirm == "" || !store.IsModuleEnabled(t.Context(), guildID, group) {
 			t.Fatal("selection must only preview changes")
 		}
 		h.Handle(s, &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
 			ID: "confirm", Token: "fixture", GuildID: guildID, Type: discordgo.InteractionMessageComponent,
 			Member: &discordgo.Member{User: &discordgo.User{ID: "admin"}, Permissions: discordgo.PermissionAdministrator},
-			Data:   discordgo.MessageComponentInteractionData{CustomID: "module_set:off:" + group},
+			Data:   discordgo.MessageComponentInteractionData{CustomID: confirm},
 		}})
 		capturedBody = ""
 	}

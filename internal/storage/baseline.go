@@ -29,6 +29,9 @@ const coreV2 = `
 CREATE TABLE guild_module_restrictions (guild TEXT NOT NULL, module TEXT NOT NULL, restricted INTEGER NOT NULL CHECK(restricted IN (0,1)), PRIMARY KEY(guild,module));
 CREATE TABLE guild_module_restriction_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL, changed_at TEXT NOT NULL, guild TEXT NOT NULL, module TEXT NOT NULL, was_restricted INTEGER NOT NULL CHECK(was_restricted IN (0,1)), is_restricted INTEGER NOT NULL CHECK(is_restricted IN (0,1)));`
 
+const coreV3 = `
+CREATE TABLE guild_module_versions (guild TEXT NOT NULL, module TEXT NOT NULL, version INTEGER NOT NULL CHECK(version >= 0), PRIMARY KEY(guild,module));`
+
 // InstalledDatabaseStatus checks exactly the migration versions used by Open.
 func InstalledDatabaseStatus(path string) (string, error) {
 	_, supported, err := migrationCatalog(installedMigrations())
@@ -39,7 +42,7 @@ func InstalledDatabaseStatus(path string) (string, error) {
 }
 
 func migrationCatalog(features []Migrations) ([]Migrations, map[string]int64, error) {
-	owners := append([]Migrations{{Module: "core", Steps: []string{coreV1, coreV2}}}, features...)
+	owners := append([]Migrations{{Module: "core", Steps: []string{coreV1, coreV2, coreV3}}}, features...)
 	slices.SortFunc(owners[1:], func(a, b Migrations) int { return cmp.Compare(a.Module, b.Module) })
 
 	supported := make(map[string]int64, len(owners))

@@ -811,10 +811,6 @@ func (s *Store) SetModuleEnabled(ctx context.Context, guild, module string, enab
 	if !s.GuildAllowed(guild) {
 		return nil
 	}
-	val := 0
-	if enabled {
-		val = 1
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -827,7 +823,11 @@ func (s *Store) SetModuleEnabled(ctx context.Context, guild, module string, enab
 	if restricted {
 		return errors.New("module restricted by bot owner")
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO guild_modules(guild, module, enabled) VALUES(?,?,?) ON CONFLICT(guild, module) DO UPDATE SET enabled=excluded.enabled", guild, module, val); err != nil {
+	current, _, err := s.readModuleSetting(ctx, tx, guild, module)
+	if err != nil {
+		return err
+	}
+	if err := writeModuleSetting(ctx, tx, guild, module, enabled, current != enabled); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -847,11 +847,6 @@ func (s *Store) ToggleModuleEnabled(ctx context.Context, guild, module string) (
 	if err := s.insertConfiguredDefaults(ctx, guild); err != nil {
 		return false, err
 	}
-	initial := 0
-	group, ok := guildmodule.Lookup(module)
-	if !ok || !group.DefaultEnabled {
-		initial = 1
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -864,14 +859,15 @@ func (s *Store) ToggleModuleEnabled(ctx context.Context, guild, module string) (
 	if restricted {
 		return false, errors.New("module restricted by bot owner")
 	}
-	var enabled int
-	err = tx.QueryRowContext(ctx, `INSERT INTO guild_modules(guild,module,enabled) VALUES(?,?,?)
-		ON CONFLICT(guild,module) DO UPDATE SET enabled=1-guild_modules.enabled
-		RETURNING enabled`, guild, module, initial).Scan(&enabled)
+	current, _, err := s.readModuleSetting(ctx, tx, guild, module)
 	if err != nil {
 		return false, err
 	}
-	return enabled == 1, tx.Commit()
+	enabled := !current
+	if err := writeModuleSetting(ctx, tx, guild, module, enabled, true); err != nil {
+		return false, err
+	}
+	return enabled, tx.Commit()
 }
 
 // SetGuildModulesEnabled changes every toggleable group in one transaction.
@@ -893,15 +889,6 @@ func (s *Store) SetGuildModulesEnabled(ctx context.Context, guild string, enable
 		return err
 	}
 	defer tx.Rollback()
-	value := 0
-	if enabled {
-		value = 1
-	}
-	stmt, err := tx.PrepareContext(ctx, "INSERT INTO guild_modules(guild,module,enabled) VALUES(?,?,?) ON CONFLICT(guild,module) DO UPDATE SET enabled=excluded.enabled")
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
 	for group := range s.ModuleGroups() {
 		denied, checkErr := s.moduleDenied(ctx, tx, guild, group)
 		if checkErr != nil {
@@ -910,7 +897,11 @@ func (s *Store) SetGuildModulesEnabled(ctx context.Context, guild string, enable
 		if denied {
 			continue
 		}
-		if _, err = stmt.ExecContext(ctx, guild, group, value); err != nil {
+		current, _, err := s.readModuleSetting(ctx, tx, guild, group)
+		if err != nil {
+			return err
+		}
+		if err := writeModuleSetting(ctx, tx, guild, group, enabled, current != enabled); err != nil {
 			return err
 		}
 	}

@@ -109,7 +109,7 @@ func TestOwnerRestrictionRequiresOwnerAndCSRFAndAppliesToGuildSettings(t *testin
 	if s.store.GroupAllowed(guildA, "moderation") || !s.store.GroupAllowed(guildB, "moderation") {
 		t.Fatal("restriction did not apply to Guild A only")
 	}
-	values := url.Values{"csrf": {"csrf"}, "module": {"moderation"}, "enabled": {"false"}}
+	values := url.Values{"csrf": {"csrf"}, "module": {"moderation"}, "enabled": {"false"}, "confirm": {"yes"}, "version": {"0"}}
 	if w := request(s, "POST", "/guild/"+guildA+"/modules", values, true); w.Code != http.StatusBadRequest {
 		t.Fatalf("conflicting dashboard setting: %d %s", w.Code, w.Body)
 	}
