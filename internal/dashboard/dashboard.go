@@ -38,6 +38,15 @@ type loginSession struct {
 	expires time.Time
 }
 type pendingLogin struct{ expires time.Time }
+type bulkConfirmation struct {
+	user    string
+	session string
+	guild   string
+	filter  guildsettings.ModuleFilter
+	target  bool
+	preview guildsettings.BulkPreview
+	expires time.Time
+}
 type Server struct {
 	cfg      Config
 	discord  *discordgo.Session
@@ -47,6 +56,7 @@ type Server struct {
 	mu       sync.Mutex
 	sessions map[string]loginSession
 	pending  map[string]pendingLogin
+	bulk     map[string]bulkConfirmation
 	host     string
 }
 
@@ -55,7 +65,7 @@ func New(cfg Config, discord *discordgo.Session, store *storage.Store, registry 
 		return nil, errors.New("dashboard requires client ID, client secret, port, Discord, storage and registry")
 	}
 	host := net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.Port))
-	return &Server{cfg: cfg, discord: discord, store: store, registry: registry, oauth: newOAuth(cfg.ClientID, cfg.ClientSecret, "http://"+host+"/oauth/callback"), sessions: map[string]loginSession{}, pending: map[string]pendingLogin{}, host: host}, nil
+	return &Server{cfg: cfg, discord: discord, store: store, registry: registry, oauth: newOAuth(cfg.ClientID, cfg.ClientSecret, "http://"+host+"/oauth/callback"), sessions: map[string]loginSession{}, pending: map[string]pendingLogin{}, bulk: map[string]bulkConfirmation{}, host: host}, nil
 }
 func (s *Server) Listen() (*http.Server, error) {
 	ln, err := net.Listen("tcp4", s.host)
@@ -85,6 +95,11 @@ func (s *Server) cleanup(now time.Time) {
 	for k, v := range s.pending {
 		if !now.Before(v.expires) {
 			delete(s.pending, k)
+		}
+	}
+	for k, v := range s.bulk {
+		if !now.Before(v.expires) {
+			delete(s.bulk, k)
 		}
 	}
 }
@@ -174,7 +189,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case parts[2] == "modules" && r.Method == http.MethodGet:
 		s.modules(w, r, ctx, sess, guildID)
 	case parts[2] == "modules" && r.Method == http.MethodPost:
-		s.setModule(w, r, ctx, guildID)
+		if r.PostForm.Get("bulk_action") != "" {
+			s.bulkModule(w, r, ctx, sess, guildID)
+		} else {
+			s.setModule(w, r, ctx, guildID)
+		}
 	case parts[2] == "welcome" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
 		if !s.welcomeAllowed(guildID) {
 			http.Error(w, "ไม่สามารถตั้งค่าระบบต้อนรับได้", http.StatusForbidden)
@@ -439,6 +458,84 @@ func (s *Server) modules(w http.ResponseWriter, r *http.Request, ctx context.Con
 	guildsettings.AssessPage(ctx, s.registry, s.discord, guild, p.Modules, query.Get("refresh") == "1")
 	render(w, "modules", p)
 }
+func (s *Server) bulkModule(w http.ResponseWriter, r *http.Request, ctx context.Context, session loginSession, guild string) {
+	switch r.PostForm.Get("bulk_action") {
+	case "preview":
+		target, err := strconv.ParseBool(r.PostForm.Get("target"))
+		if err != nil {
+			http.Error(w, "invalid target", http.StatusBadRequest)
+			return
+		}
+		filter := guildsettings.ModuleFilter{Search: r.PostForm.Get("search"), Category: r.PostForm.Get("category"), Status: strings.ToLower(strings.TrimSpace(r.PostForm.Get("status")))}
+		preview, err := guildsettings.PreviewBulk(ctx, s.store, s.registry, guild, filter, target)
+		if err != nil {
+			http.Error(w, "อ่านข้อมูลไม่ได้", http.StatusInternalServerError)
+			return
+		}
+		token, err := randomToken()
+		if err != nil {
+			http.Error(w, "preview unavailable", http.StatusInternalServerError)
+			return
+		}
+		s.mu.Lock()
+		s.cleanup(time.Now())
+		if len(s.bulk) >= 1024 {
+			s.mu.Unlock()
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		cookie, _ := r.Cookie("dashboard_session")
+		s.bulk[token] = bulkConfirmation{user: session.user, session: cookie.Value, guild: guild, filter: filter, target: target, preview: preview, expires: time.Now().Add(10 * time.Minute)}
+		s.mu.Unlock()
+		p := page{CSRF: session.csrf, Guild: guild, Filter: filter, Bulk: &preview, BulkToken: token, BulkTarget: target}
+		if target {
+			groups, err := guildsettings.SelectModules(ctx, s.store, s.registry, guild, filter)
+			if err != nil {
+				http.Error(w, "อ่านข้อมูลไม่ได้", http.StatusInternalServerError)
+				return
+			}
+			for _, group := range groups {
+				if group.Key == "logs" && !group.Enabled {
+					for _, optIn := range group.OptIns {
+						if optIn.Allowed && optIn.Enabled {
+							p.BulkEffects = append(p.BulkEffects, optIn.Name)
+						}
+					}
+				}
+			}
+		}
+		render(w, "bulk-preview", p)
+	case "confirm":
+		token := r.PostForm.Get("preview")
+		s.mu.Lock()
+		binding, ok := s.bulk[token]
+		if ok {
+			delete(s.bulk, token)
+		}
+		s.mu.Unlock()
+		cookie, _ := r.Cookie("dashboard_session")
+		if token == "" || !ok || binding.user != session.user || binding.session != cookie.Value || binding.guild != guild || !time.Now().Before(binding.expires) {
+			http.Error(w, "การยืนยันหมดอายุหรือไม่ถูกต้อง กรุณาสร้างภาพรวมใหม่", http.StatusConflict)
+			return
+		}
+		if err := guildsettings.ApplyBulk(ctx, s.store, s.registry, guild, binding.filter, binding.preview, binding.target); err != nil {
+			if errors.Is(err, guildsettings.ErrBulkMembershipChanged) || errors.Is(err, guildsettings.ErrStaleModuleVersion) {
+				http.Error(w, "การตั้งค่ามีการเปลี่ยนแปลง กรุณาสร้างภาพรวมและยืนยันใหม่", http.StatusConflict)
+				return
+			}
+			http.Error(w, "บันทึกไม่ได้", http.StatusBadRequest)
+			return
+		}
+		next := "/guild/" + guild + "/modules"
+		q := binding.filter
+		if q.Search != "" || q.Category != "" || q.Status != "" {
+			next += "?" + url.Values{"search": {q.Search}, "category": {q.Category}, "status": {q.Status}}.Encode()
+		}
+		http.Redirect(w, r, next, http.StatusSeeOther)
+	default:
+		http.Error(w, "invalid bulk action", http.StatusBadRequest)
+	}
+}
 func (s *Server) setModule(w http.ResponseWriter, r *http.Request, ctx context.Context, guild string) {
 	v := r.PostForm.Get("enabled")
 	if v != "true" && v != "false" {
@@ -529,6 +626,10 @@ type page struct {
 	WelcomeAllowed                   bool
 	Guilds                           []oauthGuild
 	Modules                          []guildsettings.ToggleGroup
+	Bulk                             *guildsettings.BulkPreview
+	BulkToken                        string
+	BulkTarget                       bool
+	BulkEffects                      []string
 	Filter                           guildsettings.ModuleFilter
 	Number, Pages, Total, Prev, Next int
 	Welcome                          storage.Welcome

@@ -8,12 +8,15 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
+	"personal-discord-bot/features/admin_module"
 	"personal-discord-bot/internal/feature"
+	"personal-discord-bot/internal/guildsettings"
 	"personal-discord-bot/internal/storage"
 )
 
@@ -204,6 +207,158 @@ func TestAuthorizationCSRFAndRestrictions(t *testing.T) {
 	s.ServeHTTP(w, r)
 	if w.Code != 403 {
 		t.Fatalf("host %d", w.Code)
+	}
+}
+
+func TestBulkModulePreviewBindingAndApply(t *testing.T) {
+	s, _ := testServer(t)
+	ctx := context.Background()
+	var stopped []string
+	reg, err := feature.New(feature.Module{Name: "party", Group: "party", GroupDisabled: func(guild string) {
+		stopped = append(stopped, guild)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.registry = reg
+	if err := guildsettings.SetModule(ctx, s.store, s.registry, guildA, "party", true); err != nil {
+		t.Fatal(err)
+	}
+	path := "/guild/" + guildA + "/modules"
+	previewValues := url.Values{"csrf": {"csrf"}, "bulk_action": {"preview"}, "target": {"false"}, "search": {"party"}}
+	w := request(s, "POST", path, previewValues, true)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "จะเปลี่ยน 1") || !strings.Contains(w.Body.String(), "party") || !strings.Contains(w.Body.String(), "session") {
+		t.Fatalf("preview %d %s", w.Code, w.Body)
+	}
+	var token string
+	for value, binding := range s.bulk {
+		if binding.guild == guildA {
+			token = value
+		}
+	}
+	if token == "" {
+		t.Fatal("missing server-held preview")
+	}
+	// A different login session for the same user cannot confirm this preview.
+	s.sessions["other-session"] = s.sessions["session"]
+	values := url.Values{"csrf": {"csrf"}, "bulk_action": {"confirm"}, "preview": {token}}
+	other := httptest.NewRequest("POST", "http://127.0.0.1:8080"+path, strings.NewReader(values.Encode()))
+	values.Set("preview", token)
+	other.Body = io.NopCloser(strings.NewReader(values.Encode()))
+	other.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	other.AddCookie(&http.Cookie{Name: "dashboard_session", Value: "other-session"})
+	out := httptest.NewRecorder()
+	s.ServeHTTP(out, other)
+	if out.Code != http.StatusConflict {
+		t.Fatalf("foreign session %d %s", out.Code, out.Body)
+	}
+	// The rejected attempt consumes its server-held binding. Create a fresh one
+	// before checking the CSRF gate and successful application.
+	w = request(s, "POST", path, previewValues, true)
+	if w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	for value, binding := range s.bulk {
+		if binding.guild == guildA {
+			token = value
+		}
+	}
+	values.Set("preview", token)
+	// Missing CSRF is rejected before a confirmation is consumed.
+	values.Del("csrf")
+	if w = request(s, "POST", path, values, true); w.Code != http.StatusForbidden {
+		t.Fatalf("csrf %d", w.Code)
+	}
+	values.Set("csrf", "csrf")
+	if w = request(s, "POST", path, values, true); w.Code != http.StatusSeeOther {
+		t.Fatalf("confirm %d %s", w.Code, w.Body)
+	}
+	enabled, err := s.store.ModuleEnabled(ctx, guildA, "party")
+	if err != nil || enabled {
+		t.Fatalf("module %v %v", enabled, err)
+	}
+	if w = request(s, "POST", path, values, true); w.Code != http.StatusConflict {
+		t.Fatalf("repeat confirmation %d", w.Code)
+	}
+	if len(stopped) != 1 || stopped[0] != guildA {
+		t.Fatalf("expected one committed disable notification for Guild A, got %v", stopped)
+	}
+}
+
+func TestBulkModuleRejectsConcurrentTransitionWithoutPartialWrite(t *testing.T) {
+	s, _ := testServer(t)
+	ctx := context.Background()
+	reg, err := feature.New(admin_module.New(feature.Dependencies{Store: s.store}), feature.Module{Name: "party", Group: "party"}, feature.Module{Name: "chat", Group: "chat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.registry = reg
+	for _, key := range []string{"party", "chat"} {
+		if err := guildsettings.SetModule(ctx, s.store, s.registry, guildA, key, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := "/guild/" + guildA + "/modules"
+	previewValues := url.Values{"csrf": {"csrf"}, "bulk_action": {"preview"}, "target": {"false"}}
+	w := request(s, "POST", path, previewValues, true)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "จะเปลี่ยน 2") {
+		t.Fatalf("preview %d %s", w.Code, w.Body)
+	}
+	var token string
+	for value, binding := range s.bulk {
+		if binding.guild == guildA {
+			token = value
+		}
+	}
+	if token == "" {
+		t.Fatal("missing preview token")
+	}
+	discord, err := discordgo.New("Bot fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply string
+	discord.Client.Transport = roundTrip(func(r *http.Request) (int, string) {
+		body, _ := io.ReadAll(r.Body)
+		reply = string(body)
+		return http.StatusNoContent, ""
+	})
+	click := func(id string, selected ...string) {
+		t.Helper()
+		interaction := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+			ID: "fixture", Token: "fixture", GuildID: guildA, Type: discordgo.InteractionMessageComponent,
+			Member: &discordgo.Member{User: &discordgo.User{ID: userID}, Permissions: discordgo.PermissionAdministrator},
+			Data:   discordgo.MessageComponentInteractionData{CustomID: id, Values: selected},
+		}}
+		if err := reg.ExecuteComponent(ctx, discord, interaction); err != nil {
+			t.Fatal(err)
+		}
+	}
+	click("module_bulk_start:off")
+	for _, want := range []string{"จะเปลี่ยน 2", "นัดเล่นเกม", "chat"} {
+		if !strings.Contains(reply, want) || !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("Discord and dashboard previews disagree on %q", want)
+		}
+	}
+	// Drive the real Discord controls through ON → OFF → ON after the web preview.
+	for _, target := range []string{"off", "on"} {
+		click("module_toggle_select", "party")
+		button := regexp.MustCompile(`module_set:` + target + `:[^" ]+`).FindString(reply)
+		if button == "" {
+			t.Fatalf("missing Discord confirmation for %s", target)
+		}
+		click(button)
+	}
+	confirm := url.Values{"csrf": {"csrf"}, "bulk_action": {"confirm"}, "preview": {token}}
+	w = request(s, "POST", path, confirm, true)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("stale confirmation %d %s", w.Code, w.Body)
+	}
+	for _, key := range []string{"party", "chat"} {
+		enabled, err := s.store.ModuleEnabled(ctx, guildA, key)
+		if err != nil || !enabled {
+			t.Fatalf("partial write for %s: enabled=%v err=%v", key, enabled, err)
+		}
 	}
 }
 

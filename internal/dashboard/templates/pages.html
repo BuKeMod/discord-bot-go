@@ -101,6 +101,15 @@
   <button>ค้นหา</button>
 </form>
 <p>พบ {{.Total}} กลุ่ม · หน้า {{.Number}}/{{.Pages}}</p>
+<form method="post">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="bulk_action" value="preview">
+  <input type="hidden" name="search" value="{{.Filter.Search}}">
+  <input type="hidden" name="category" value="{{.Filter.Category}}">
+  <input type="hidden" name="status" value="{{.Filter.Status}}">
+  <button name="target" value="true">เปิดทุกกลุ่มที่กรองได้</button>
+  <button name="target" value="false">ปิดทุกกลุ่มที่กรองได้</button>
+</form>
 <form method="get">
   <input type="hidden" name="search" value="{{.Filter.Search}}">
   <input type="hidden" name="category" value="{{.Filter.Category}}">
@@ -143,6 +152,23 @@
 {{end}}
 {{if gt .Number 1}}<button form="module-filter" name="page" value="{{.Prev}}">ก่อนหน้า</button>{{end}}
 {{if lt .Number .Pages}}<button form="module-filter" name="page" value="{{.Next}}">ถัดไป</button>{{end}}
+{{template "footer" .}}
+{{end}}
+
+{{define "bulk-preview"}}
+{{template "header" .}}
+<h1>ตรวจผลก่อนยืนยัน</h1>
+<p>คำค้นหา: {{if .Filter.Search}}{{.Filter.Search}}{{else}}ไม่มี{{end}} · หมวด: {{if .Filter.Category}}{{.Filter.Category}}{{else}}ทั้งหมด{{end}} · สถานะ: {{if .Filter.Status}}{{.Filter.Status}}{{else}}ทั้งหมด{{end}}</p>
+<p>พบ {{.Bulk.Matched}} · จะเปลี่ยน {{.Bulk.Changing}} · อยู่ในสถานะเป้าหมายแล้ว {{.Bulk.Already}} · ถูกยกเว้น {{.Bulk.Excluded}}</p>
+<ul>{{range .Bulk.Changes}}<li>{{.Name}}</li>{{else}}<li>ไม่มีกลุ่มที่จะเปลี่ยน</li>{{end}}</ul>
+{{if .BulkTarget}}<p>การเปิดกลุ่มอาจทำให้การเก็บข้อมูลที่เคยอนุญาตไว้กลับมาทำงาน ค่า opt-in ของสมาชิกยังคงเดิม</p>{{if .BulkEffects}}<p>ตัวเลือกที่เปิดไว้และจะกลับมาทำงานเมื่อเปิดกลุ่ม Logs:</p><ul>{{range .BulkEffects}}<li>{{.}}</li>{{end}}</ul>{{end}}{{else}}<p>การปิดกลุ่มจะหยุด session ที่กำลังทำงาน</p>{{end}}
+<form method="post">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="bulk_action" value="confirm">
+  <input type="hidden" name="preview" value="{{.BulkToken}}">
+  <button>ยืนยัน</button>
+</form>
+<p><a href="/guild/{{.Guild}}/modules">กลับไปตรวจระบบ</a></p>
 {{template "footer" .}}
 {{end}}
 
