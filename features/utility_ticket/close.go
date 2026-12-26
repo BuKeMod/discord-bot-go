@@ -259,7 +259,7 @@ func (h *handler) confirmArchiveRebuild(ctx context.Context, s *discordgo.Sessio
 	if err != nil || target != p.destination {
 		return errors.New("stale destination")
 	}
-	if !h.queueClose(s, closeRequest{guild: i.GuildID, channel: i.ChannelID, closer: p.actor, reason: "สร้างประวัติใหม่โดยผู้ดูแล", rebuild: true, rebuildID: token}, i.Interaction) {
+	if !h.queueCloseReserved(s, closeRequest{guild: i.GuildID, channel: i.ChannelID, closer: p.actor, reason: "สร้างประวัติใหม่โดยผู้ดูแล", rebuild: true, rebuildID: token}, i.Interaction) {
 		return errors.New("close in progress")
 	}
 	reserved = false
