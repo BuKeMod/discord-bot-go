@@ -51,7 +51,7 @@ func (h *handler) start(ctx context.Context, s *discordgo.Session) error {
 			}
 			checkpoint, err := h.archiveCheckpoint(ctx, j.channel)
 			if err != nil {
-				slog.Warn("ticket archive requires administrator review", "guild", j.guild, "ticket", j.channel)
+				h.recordArchiveReview(ctx, s, j.guild, j.channel)
 				continue
 			}
 			if checkpoint.archived && h.Store.IsModuleEnabled(ctx, j.guild, "tickets") {
@@ -189,7 +189,7 @@ func (h *handler) queueClose(s *discordgo.Session, req closeRequest, interaction
 		if err != nil {
 			// Discord errors may include private request/response bodies.
 			if errors.Is(err, errArchiveConflict) {
-				slog.Warn("ticket archive requires administrator review", "guild", guild, "ticket", channel)
+				h.recordArchiveReview(h.lifecycle, s, guild, channel)
 			} else {
 				slog.Error("ticket close incomplete", "guild", guild, "ticket", channel, "step", err.Error())
 			}
@@ -208,6 +208,12 @@ func (h *handler) queueClose(s *discordgo.Session, req closeRequest, interaction
 		}
 	}()
 	return true
+}
+
+func (h *handler) recordArchiveReview(ctx context.Context, s *discordgo.Session, guild, channel string) {
+	noticeCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+	defer stop()
+	h.adminLog(noticeCtx, s, guild, channel, adminLogRecoveryNeedsReview)
 }
 
 func (h *handler) acquireArchiveSlot(ctx context.Context, wait bool) func() {
@@ -338,8 +344,11 @@ func (h *handler) closeTicket(ctx context.Context, s *discordgo.Session, req clo
 		}
 	}
 	verified, lastID, err := readTranscript(ctx, s, channel)
-	if err != nil || lastID != newest || transcriptDigest(verified) != current {
+	if err != nil {
 		return errors.New("verify transcript")
+	}
+	if lastID != newest || transcriptDigest(verified) != current {
+		return errArchiveConflict
 	}
 	finalTarget, _, err := h.destination(ctx, s, t)
 	if err != nil || finalTarget != target {

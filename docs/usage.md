@@ -43,12 +43,14 @@ Session เก็บในหน่วยความจำเป็นเวล
 | เริ่มต้นและดูระบบ | `/ping`, `/help`, `/setup`, `/status`, `/module`, `/repair` |
 | จัดการสมาชิกและห้อง | `/ban`, `/unban`, `/kick`, `/timeout`, `/untimeout`, `/warn`, `/purge` |
 | นัดเล่นเกมและเปิด Ticket | `/party`, `/ticket` |
-| บันทึกกิจกรรมและเวลาห้องเสียง | `/logconfig`, `/voiceactivity`, `/voicetop` |
+| บันทึกกิจกรรมและเวลาห้องเสียง | `/logconfig`, `/adminlog`, `/voiceactivity`, `/voicetop` |
 | ต้อนรับและจัดการยศ | `/welcome`, `/role`, `/roleconfig` |
 | ดูข้อมูล โพล และเตือนความจำ | `/avatar`, `/userinfo`, `/serverinfo`, `/roleinfo`, `/poll`, `/remind`, `/timestamp` |
 | สุ่มและเล่นสนุก | `/roll`, `/coinflip`, `/choose` |
 
 ฟีเจอร์ที่ใช้ข้อมูลสมาชิกหรือเนื้อหาข้อความต้องใช้ privileged intents ที่เกี่ยวข้องใน Developer Portal บอทตรวจ intents ตอนเริ่ม หากขาด intent ให้เจ้าของแอปเปิดใน Portal แล้วเริ่มบอทใหม่
+
+ผู้ดูแลใช้ `/adminlog action:set` ในกลุ่มบันทึกเหตุการณ์เพื่อเลือกห้อง Admin Log ที่ปิดสิทธิ์ดูของ `@everyone` หากต้องการให้ทีมอ่าน ให้ระบุ `staff_role` และอนุญาตให้ยศนั้นดูห้อง สิทธิ์อ่านจากยศนี้ไม่ให้สิทธิ์แก้ค่าหรือกู้คืน Ticket บอทตรวจผู้เข้าถึงก่อนส่งทุกครั้งและส่งเฉพาะเลข Ticket กับสถานะ หากยืนยันความเป็นส่วนตัวไม่ได้ เหตุจะอยู่ใน System Log เท่านั้น
 
 ## เปิดรับเรื่องจากสมาชิก (Ticket)
 

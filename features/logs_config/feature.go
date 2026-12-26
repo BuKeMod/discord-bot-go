@@ -7,6 +7,7 @@ import (
 	"github.com/bwmarrin/discordgo"
 	"personal-discord-bot/internal/feature"
 	"personal-discord-bot/internal/featureutil"
+	"personal-discord-bot/internal/storage"
 )
 
 type handler struct{ feature.Dependencies }
@@ -50,6 +51,17 @@ func New(d feature.Dependencies) feature.Module {
 				Execute: func(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) (string, error) {
 					return h.configure(ctx, s, i.GuildID, i)
 				},
+			},
+			{
+				Definition: &discordgo.ApplicationCommand{
+					Name: "adminlog", Description: "ตั้งค่าห้อง Admin Log ส่วนตัวและ Staff Role ที่อ่านได้", DefaultMemberPermissions: &admin,
+					Options: []*discordgo.ApplicationCommandOption{
+						feature.Action("show", "set", "disable"),
+						{Type: discordgo.ApplicationCommandOptionChannel, Name: "channel", Description: "ห้อง Admin Log ส่วนตัว", ChannelTypes: []discordgo.ChannelType{discordgo.ChannelTypeGuildText}},
+						{Type: discordgo.ApplicationCommandOptionRole, Name: "staff_role", Description: "ยศที่อ่าน Admin Log ได้ แต่ตั้งค่าหรือกู้คืนไม่ได้"},
+					},
+				},
+				Execute: h.configureAdminLog,
 			},
 		},
 	}
@@ -120,6 +132,52 @@ func (h *handler) configure(ctx context.Context, s *discordgo.Session, guild str
 		}
 		return fmt.Sprintf("ตั้งค่าช่องบันทึก Log สำหรับ **%s** เป็น <#%s> สำเร็จ", logType, ch.ID), nil
 
+	default:
+		return "คำสั่งไม่ถูกต้อง", nil
+	}
+}
+
+func (h *handler) configureAdminLog(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) (string, error) {
+	if !isAdmin(i) {
+		return "เฉพาะ Administrator เท่านั้น", nil
+	}
+	if i.GuildID == "" || h.Store == nil {
+		return "คำสั่งนี้ใช้ได้ในเซิร์ฟเวอร์ที่ฐานข้อมูลพร้อมใช้งานเท่านั้น", nil
+	}
+	action := featureutil.String(i, "action", "show")
+	switch action {
+	case "show":
+		cfg, err := h.Store.GetAdminLogConfig(ctx, i.GuildID)
+		if err != nil {
+			return "", err
+		}
+		if cfg.ChannelID == "" {
+			return "ยังไม่ได้ตั้งค่า Admin Log", nil
+		}
+		staff := "ไม่มี (อ่านได้เฉพาะ Administrator)"
+		if cfg.StaffRoleID != "" {
+			staff = "`" + cfg.StaffRoleID + "`"
+		}
+		return fmt.Sprintf("Admin Log: <#%s>\nStaff Role อ่านได้: %s", cfg.ChannelID, staff), nil
+	case "disable":
+		if err := h.Store.DeleteAdminLogConfig(ctx, i.GuildID); err != nil {
+			return "", err
+		}
+		return "ปิด Admin Log แล้ว", nil
+	case "set":
+		channelID := featureutil.String(i, "channel", "")
+		if channelID == "" {
+			return "โปรดระบุห้อง Admin Log", nil
+		}
+		staffRole := featureutil.String(i, "staff_role", "")
+		cfg := storage.AdminLogConfig{ChannelID: channelID, StaffRoleID: staffRole}
+		if _, err := VerifyAdminLogDestination(ctx, s, i.GuildID, h.BotID, cfg); err != nil {
+			return "ไม่สามารถยืนยันห้องส่วนตัวและกลุ่มผู้เข้าถึง Admin Log ได้", nil
+		}
+		if err := h.Store.SetAdminLogConfig(ctx, i.GuildID, cfg); err != nil {
+			return "", err
+		}
+		return "ตั้งค่า Admin Log แล้ว", nil
 	default:
 		return "คำสั่งไม่ถูกต้อง", nil
 	}

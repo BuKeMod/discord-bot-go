@@ -27,7 +27,7 @@ func TestBaselinePartyVoiceToggles(t *testing.T) {
 		 AND NOT EXISTS (SELECT 1 FROM schema_migrations WHERE module='Voice_activity');`,
 	}}
 	store := openFeatureBaseline(t, path, voice.Migrations(), probe, party.Migrations())
-	status, err := storage.DatabaseStatus(path, map[string]int64{"core": 3, "Utility_party": 1, "V": 2, "Voice_activity": 1})
+	status, err := storage.DatabaseStatus(path, map[string]int64{"core": 4, "Utility_party": 1, "V": 2, "Voice_activity": 1})
 	if err != nil || !strings.Contains(status, `"Utility_party" recorded=1 supported=1`) || !strings.Contains(status, `"Voice_activity" recorded=1 supported=1`) {
 		t.Fatalf("installed: %s, %v", status, err)
 	}

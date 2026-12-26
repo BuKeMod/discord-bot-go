@@ -54,7 +54,7 @@ func (h *handler) deleteArchivedTicket(ctx context.Context, s *discordgo.Session
 	defer h.active.Delete(i.ChannelID)
 	checkpoint, err := h.archivedTicket(ctx, i)
 	if errors.Is(err, errArchiveConflict) {
-		slog.Warn("ticket archive requires administrator review", "guild", i.GuildID, "ticket", i.ChannelID)
+		h.recordArchiveReview(ctx, s, i.GuildID, i.ChannelID)
 		return err
 	}
 	if err != nil || confirmedDigest != checkpoint.digest {
